@@ -1,0 +1,16 @@
+import { campaignTick } from "@/lib/campaigns";
+import { currentUser } from "@/lib/auth";
+
+// Called every minute by the host's scheduler (Authorization: Bearer CRON_SECRET),
+// or by a logged-in manager pressing "Send next batch".
+export async function GET(req: Request) {
+  const secret = process.env.CRON_SECRET;
+  const bearer = req.headers.get("authorization");
+  let allowed = !!secret && bearer === `Bearer ${secret}`;
+  if (!allowed) {
+    const u = await currentUser();
+    allowed = !!u && u.role !== "agent";
+  }
+  if (!allowed) return new Response("Unauthorized", { status: 401 });
+  return Response.json(await campaignTick());
+}

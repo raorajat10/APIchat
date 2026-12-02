@@ -1,0 +1,166 @@
+import { one, q } from "@/db";
+import { Effect, FlowState, runFlow } from "./flow";
+import { Contact, logEvent, normalizeWaId, sendToContact } from "./messaging";
+import { getFlowConfig } from "./settings";
+import { appendVisitRow, sheetsConfigured } from "./sheets";
+
+type WaMessage = {
+  from?: string;
+  id?: string;
+  timestamp?: string;
+  type?: string;
+  text?: { body?: string };
+  button?: { text?: string; payload?: string };
+  interactive?: { button_reply?: { id?: string; title?: string }; list_reply?: { id?: string; title?: string } };
+  image?: { caption?: string };
+  document?: { caption?: string; filename?: string };
+  location?: { latitude?: number; longitude?: number; name?: string; address?: string };
+};
+type WaStatus = { id?: string; status?: string; errors?: { code?: number; title?: string; message?: string }[] };
+type WaValue = { messages?: WaMessage[]; statuses?: WaStatus[]; contacts?: { wa_id?: string; profile?: { name?: string } }[] };
+export type WebhookBody = { entry?: { changes?: { field?: string; value?: WaValue }[] }[] };
+
+const STATUS_RANK: Record<string, number> = { sent: 1, delivered: 2, read: 3, failed: 4 };
+
+function readMessage(m: WaMessage): { text: string; replyId: string } {
+  if (m.type === "text") return { text: m.text?.body ?? "", replyId: "" };
+  if (m.type === "button") {
+    // Template quick-reply button. The payload defaults to the button text.
+    return { text: m.button?.text ?? "", replyId: "" };
+  }
+  if (m.type === "interactive") {
+    const r = m.interactive?.button_reply ?? m.interactive?.list_reply;
+    return { text: r?.title ?? "", replyId: r?.id ?? "" };
+  }
+  if (m.type === "location") {
+    const l = m.location;
+    return { text: `[Location] ${l?.name ?? ""} ${l?.address ?? ""} ${l?.latitude ?? ""},${l?.longitude ?? ""}`.trim(), replyId: "" };
+  }
+  const caption = m.image?.caption ?? m.document?.caption ?? m.document?.filename ?? "";
+  return { text: `[${m.type ?? "message"}] ${caption}`.trim(), replyId: "" };
+}
+
+export async function handleWebhook(body: WebhookBody): Promise<{ messages: number; statuses: number }> {
+  let messages = 0;
+  let statuses = 0;
+  for (const entry of body.entry ?? []) {
+    for (const change of entry.changes ?? []) {
+      const v = change.value;
+      if (!v) continue;
+      const names = new Map<string, string>();
+      for (const c of v.contacts ?? []) if (c.wa_id) names.set(c.wa_id, c.profile?.name ?? "");
+      for (const m of v.messages ?? []) {
+        if (await handleMessage(m, names.get(m.from ?? "") ?? "")) messages++;
+      }
+      for (const s of v.statuses ?? []) {
+        if (await handleStatus(s)) statuses++;
+      }
+    }
+  }
+  return { messages, statuses };
+}
+
+async function handleStatus(s: WaStatus): Promise<boolean> {
+  if (!s.id || !s.status || !(s.status in STATUS_RANK)) return false;
+  const row = await one<{ id: number; status: string }>("SELECT id, status FROM messages WHERE wa_message_id = $1", [s.id]);
+  if (!row) return false;
+  // Statuses can arrive out of order; never move backwards.
+  if ((STATUS_RANK[row.status] ?? 0) >= STATUS_RANK[s.status] && s.status !== "failed") return false;
+  const err = s.errors?.[0];
+  await q("UPDATE messages SET status = $2, error = $3 WHERE id = $1", [row.id, s.status, err ? `${err.code ?? ""} ${err.title ?? err.message ?? ""}`.trim() : ""]);
+  if (s.status === "failed") {
+    await q("UPDATE campaign_recipients SET status = 'failed', error = $2 WHERE wa_message_id = $1", [s.id, err?.title ?? "failed"]);
+  } else {
+    await q("UPDATE campaign_recipients SET status = $2 WHERE wa_message_id = $1 AND status <> 'failed'", [s.id, s.status]);
+  }
+  return true;
+}
+
+async function handleMessage(m: WaMessage, profileName: string): Promise<boolean> {
+  const waId = normalizeWaId(m.from ?? "");
+  if (!waId || !m.id) return false;
+  // Meta retries webhooks; the unique message id makes this idempotent.
+  const dup = await one("SELECT 1 AS x FROM messages WHERE wa_message_id = $1", [m.id]);
+  if (dup) return false;
+
+  const input = readMessage(m);
+  const contact = (await one<Contact>(
+    `INSERT INTO contacts (wa_id, profile_name, source) VALUES ($1, $2, 'WhatsApp inbound')
+     ON CONFLICT (wa_id) DO UPDATE SET profile_name = CASE WHEN EXCLUDED.profile_name <> '' THEN EXCLUDED.profile_name ELSE contacts.profile_name END
+     RETURNING *`,
+    [waId, profileName],
+  )) as Contact;
+
+  await q(
+    `INSERT INTO messages (contact_id, direction, type, body, payload, wa_message_id, status)
+     VALUES ($1, 'in', $2, $3, $4::jsonb, $5, 'received')`,
+    [contact.id, m.type ?? "text", input.text, JSON.stringify(m), m.id],
+  );
+  await q(
+    `UPDATE contacts SET last_inbound_at = now(), last_message_at = now(), last_message_text = $2, last_message_dir = 'in',
+       unread_count = unread_count + 1, chat_status = 'open', snoozed_until = NULL WHERE id = $1`,
+    [contact.id, input.text.slice(0, 200)],
+  );
+  contact.last_inbound_at = new Date();
+
+  const cfg = await getFlowConfig();
+  if (!cfg.enabled) {
+    await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
+    return true;
+  }
+
+  const result = runFlow(cfg, (contact.flow_state as FlowState) ?? null, input);
+  const paused = contact.bot_paused_until && new Date(contact.bot_paused_until).getTime() > Date.now();
+
+  if (!result.handled) {
+    // Free text: a person should answer. Acknowledge once, not on every message.
+    if (!contact.needs_human && !paused) {
+      await sendToContact(contact, { kind: "text", text: cfg.text.handover });
+    }
+    await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
+    return true;
+  }
+
+  await q("UPDATE contacts SET flow_state = $2::jsonb WHERE id = $1", [contact.id, JSON.stringify(result.state)]);
+  for (const e of result.effects) await applyEffect(contact, e);
+  for (const r of result.replies) await sendToContact(contact, r);
+  return true;
+}
+
+async function applyEffect(contact: Contact, e: Effect) {
+  if (e.type === "set_stage") {
+    await q("UPDATE contacts SET stage = $2 WHERE id = $1", [contact.id, e.stage]);
+  } else if (e.type === "needs_human") {
+    await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
+  } else if (e.type === "pause_bot") {
+    await q("UPDATE contacts SET bot_paused_until = now() + ($2 || ' days')::interval WHERE id = $1", [contact.id, String(e.days)]);
+  } else if (e.type === "opt_out") {
+    await q("UPDATE contacts SET opt_in = FALSE, stage = 'Opted out' WHERE id = $1", [contact.id]);
+  } else if (e.type === "opt_in") {
+    await q("UPDATE contacts SET opt_in = TRUE, opt_in_at = now() WHERE id = $1", [contact.id]);
+  } else if (e.type === "book_visit") {
+    const cfg = await getFlowConfig();
+    const visit = await one<{ id: number }>(
+      "INSERT INTO visits (contact_id, area, visit_date, slot, assigned_to) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+      [contact.id, e.area, e.date, e.slot, cfg.visitOwnerUserId],
+    );
+    await q("UPDATE contacts SET area = $2, needs_human = TRUE, assigned_to = COALESCE($3, assigned_to) WHERE id = $1", [contact.id, e.area, cfg.visitOwnerUserId]);
+    await logEvent(contact.id, "visit_booked", e);
+    if (visit && sheetsConfigured()) await syncVisitToSheet(visit.id);
+  }
+  if (e.type !== "book_visit") await logEvent(contact.id, e.type, e);
+}
+
+export async function syncVisitToSheet(visitId: number): Promise<boolean> {
+  const v = await one<{ id: number; area: string; visit_date: string | Date; slot: string; status: string; created_at: string | Date; wa_id: string; name: string; profile_name: string; owner: string | null }>(
+    `SELECT v.id, v.area, v.visit_date, v.slot, v.status, v.created_at, c.wa_id, c.name, c.profile_name, u.name AS owner
+     FROM visits v JOIN contacts c ON c.id = v.contact_id LEFT JOIN users u ON u.id = v.assigned_to WHERE v.id = $1`,
+    [visitId],
+  );
+  if (!v) return false;
+  const day = typeof v.visit_date === "string" ? v.visit_date.slice(0, 10) : new Date(v.visit_date.getTime() + 19800000).toISOString().slice(0, 10);
+  const booked = new Date(new Date(v.created_at).getTime() + 19800000).toISOString().replace("T", " ").slice(0, 16);
+  const res = await appendVisitRow([booked, v.name || v.profile_name, "+" + v.wa_id, v.area, day, v.slot, v.status, v.owner ?? "", "WhatsApp bot", v.id]);
+  await q("UPDATE visits SET sheet_synced = $2, sheet_error = $3 WHERE id = $1", [visitId, res.ok, res.ok ? "" : res.error]);
+  return res.ok;
+}

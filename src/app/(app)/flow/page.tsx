@@ -1,0 +1,54 @@
+"use client";
+import { useState } from "react";
+import { Button, Card, Field, Page, api, inputCls, useLoad } from "@/components/ui";
+
+type Flow = { enabled: boolean; areas: string[]; slots: string[]; daysAhead: number; closedWeekdays: number[]; visitOwnerUserId: number | null; text: Record<string, string> };
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const TEXTS: [string, string][] = [
+  ["askArea", "Area poochne ka message"], ["askDate", "Din poochne ka message"], ["askSlot", "Samay poochne ka message"],
+  ["confirm", "Confirm message ({area} {date} {slot})"], ["booked", "Booking ho jaane ka message"], ["callback", "'Call karein' ka jawab"],
+  ["notNow", "'Abhi nahi' ka jawab"], ["handover", "Sawal aane par (team ko handover)"],
+  ["infoSubsidy", "Jaankari: subsidy"], ["infoLoan", "Jaankari: loan / EMI"], ["infoSavings", "Jaankari: bachat"],
+];
+
+export default function FlowPage() {
+  const { data } = useLoad<{ flow: Flow }>("/api/flow");
+  if (!data) return <Page title="Auto-reply flow">Load ho raha hai...</Page>;
+  return <Editor initial={data.flow} />;
+}
+
+function Editor({ initial }: { initial: Flow }) {
+  const { data: me } = useLoad<{ team: { id: number; name: string }[] }>("/api/me");
+  const [f, setF] = useState<Flow>(initial);
+  const [msg, setMsg] = useState("");
+  async function save() {
+    try {
+      await api("/api/flow", { method: "PUT", body: f });
+      setMsg("Save ho gaya.");
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return (
+    <Page title="Auto-reply flow" sub="Button se site visit booking: Area → Din → Samay → Confirm → Sheet" actions={<><span className="text-sm text-mute">{msg}</span><Button onClick={save}>Save</Button></>}>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="space-y-4 p-4">
+          <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} /> Auto-reply chalu rakhein</label>
+          <Field label="Areas (har line mein ek, 9 tak)" hint="List mein 'Koi aur area' apne aap judta hai."><textarea className={inputCls + " h-44"} value={f.areas.join("\n")} onChange={(e) => setF({ ...f, areas: e.target.value.split("\n") })} /></Field>
+          <Field label="Time slots (har line mein ek, 20 akshar tak)" hint="3 tak slot button bante hain, zyada ho to list."><textarea className={inputCls + " h-24"} value={f.slots.join("\n")} onChange={(e) => setF({ ...f, slots: e.target.value.split("\n") })} /></Field>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Kitne din aage tak booking"><input type="number" min={1} max={10} className={inputCls} value={f.daysAhead} onChange={(e) => setF({ ...f, daysAhead: Number(e.target.value) })} /></Field>
+            <Field label="Visit ka owner (TL)"><select className={inputCls} value={f.visitOwnerUserId ?? ""} onChange={(e) => setF({ ...f, visitOwnerUserId: e.target.value ? Number(e.target.value) : null })}><option value="">Koi nahi</option>{(me?.team ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
+          </div>
+          <Field label="Chhutti ke din (in dino visit nahi)">
+            <div className="flex flex-wrap gap-1.5">{DAYS.map((d, i) => (<button key={d} type="button" onClick={() => setF({ ...f, closedWeekdays: f.closedWeekdays.includes(i) ? f.closedWeekdays.filter((x) => x !== i) : [...f.closedWeekdays, i] })} className={`rounded-full border px-3 py-1 text-xs ${f.closedWeekdays.includes(i) ? "border-accent bg-red-50 font-medium text-accent" : "border-line text-mute"}`}>{d}</button>))}</div>
+          </Field>
+        </Card>
+        <Card className="space-y-3 p-4">
+          <h2 className="text-sm font-semibold">Bot ke messages</h2>
+          {TEXTS.map(([k, label]) => (<Field key={k} label={label}><textarea className={inputCls + " h-20"} value={f.text[k] ?? ""} onChange={(e) => setF({ ...f, text: { ...f.text, [k]: e.target.value } })} /></Field>))}
+        </Card>
+      </div>
+    </Page>
+  );
+}

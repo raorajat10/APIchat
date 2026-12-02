@@ -1,0 +1,110 @@
+// Versioned SQL migrations. Add new entries at the end; never edit an applied one.
+export const MIGRATIONS: { id: number; sql: string }[] = [
+  {
+    id: 1,
+    sql: `
+CREATE TABLE users (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'agent',
+  active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE contacts (
+  id SERIAL PRIMARY KEY,
+  wa_id TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL DEFAULT '',
+  profile_name TEXT NOT NULL DEFAULT '',
+  area TEXT NOT NULL DEFAULT '',
+  segment TEXT NOT NULL DEFAULT 'B2C',
+  source TEXT NOT NULL DEFAULT '',
+  stage TEXT NOT NULL DEFAULT 'New',
+  opt_in BOOLEAN NOT NULL DEFAULT FALSE,
+  opt_in_at TIMESTAMPTZ,
+  assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  chat_status TEXT NOT NULL DEFAULT 'open',
+  starred BOOLEAN NOT NULL DEFAULT FALSE,
+  needs_human BOOLEAN NOT NULL DEFAULT FALSE,
+  bot_paused_until TIMESTAMPTZ,
+  flow_state JSONB,
+  unread_count INTEGER NOT NULL DEFAULT 0,
+  last_message_text TEXT NOT NULL DEFAULT '',
+  last_message_dir TEXT NOT NULL DEFAULT '',
+  last_message_at TIMESTAMPTZ,
+  last_inbound_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX contacts_last_msg_idx ON contacts (last_message_at DESC NULLS LAST);
+CREATE TABLE campaigns (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  template_name TEXT NOT NULL,
+  template_language TEXT NOT NULL DEFAULT 'hi',
+  header_image_url TEXT NOT NULL DEFAULT '',
+  body_params JSONB NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'draft',
+  scheduled_at TIMESTAMPTZ,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE messages (
+  id SERIAL PRIMARY KEY,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  direction TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'text',
+  body TEXT NOT NULL DEFAULT '',
+  payload JSONB,
+  wa_message_id TEXT UNIQUE,
+  status TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  sent_by TEXT NOT NULL DEFAULT '',
+  campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX messages_contact_idx ON messages (contact_id, id);
+CREATE TABLE campaign_recipients (
+  id SERIAL PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending',
+  wa_message_id TEXT,
+  error TEXT NOT NULL DEFAULT '',
+  sent_at TIMESTAMPTZ,
+  UNIQUE (campaign_id, contact_id)
+);
+CREATE INDEX campaign_recipients_status_idx ON campaign_recipients (campaign_id, status);
+CREATE TABLE visits (
+  id SERIAL PRIMARY KEY,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  area TEXT NOT NULL DEFAULT '',
+  visit_date DATE NOT NULL,
+  slot TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'booked',
+  assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  sheet_synced BOOLEAN NOT NULL DEFAULT FALSE,
+  sheet_error TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE settings (
+  key TEXT PRIMARY KEY,
+  value JSONB NOT NULL
+);
+CREATE TABLE events (
+  id SERIAL PRIMARY KEY,
+  contact_id INTEGER REFERENCES contacts(id) ON DELETE CASCADE,
+  type TEXT NOT NULL,
+  data JSONB,
+  actor TEXT NOT NULL DEFAULT 'system',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+`,
+  },
+  {
+    id: 2,
+    sql: `ALTER TABLE contacts ADD COLUMN snoozed_until TIMESTAMPTZ;`,
+  },
+];
