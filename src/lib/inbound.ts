@@ -40,7 +40,13 @@ function readMessage(m: WaMessage): { text: string; replyId: string } {
   return { text: `[${m.type ?? "message"}] ${caption}`.trim(), replyId: "" };
 }
 
-export async function handleWebhook(body: WebhookBody): Promise<{ messages: number; statuses: number }> {
+// Slow side work (the Google Sheet) can be handed to the caller to run after
+// the HTTP response, so the customer's reply is not delayed. Without a
+// `defer` it runs inline (scripts, tests).
+export type Task = () => Promise<unknown>;
+export type Defer = (task: Task) => void;
+
+export async function handleWebhook(body: WebhookBody, defer?: Defer): Promise<{ messages: number; statuses: number }> {
   let messages = 0;
   let statuses = 0;
   for (const entry of body.entry ?? []) {
@@ -50,7 +56,13 @@ export async function handleWebhook(body: WebhookBody): Promise<{ messages: numb
       const names = new Map<string, string>();
       for (const c of v.contacts ?? []) if (c.wa_id) names.set(c.wa_id, c.profile?.name ?? "");
       for (const m of v.messages ?? []) {
-        if (await handleMessage(m, names.get(m.from ?? "") ?? "")) messages++;
+        const later: Task[] = [];
+        if (await handleMessage(m, names.get(m.from ?? "") ?? "", later)) messages++;
+        for (const task of later) {
+          const safe = () => task().catch((e) => console.error("background task failed", e));
+          if (defer) defer(safe);
+          else await safe();
+        }
       }
       for (const s of v.statuses ?? []) {
         if (await handleStatus(s)) statuses++;
@@ -70,13 +82,22 @@ async function handleStatus(s: WaStatus): Promise<boolean> {
   await q("UPDATE messages SET status = $2, error = $3 WHERE id = $1", [row.id, s.status, err ? `${err.code ?? ""} ${err.title ?? err.message ?? ""}`.trim() : ""]);
   if (s.status === "failed") {
     await q("UPDATE campaign_recipients SET status = 'failed', error = $2 WHERE wa_message_id = $1", [s.id, err?.title ?? "failed"]);
+    // 131050: the customer turned off marketing messages from us inside WhatsApp.
+    // Treat it like STOP so no campaign is sent to them again.
+    if (err?.code === 131050) {
+      const m = await one<{ contact_id: number }>("SELECT contact_id FROM messages WHERE id = $1", [row.id]);
+      if (m) {
+        await q("UPDATE contacts SET opt_in = FALSE, stage = 'Opted out' WHERE id = $1", [m.contact_id]);
+        await logEvent(m.contact_id, "opt_out", { reason: "Meta 131050: user stopped marketing messages" });
+      }
+    }
   } else {
     await q("UPDATE campaign_recipients SET status = $2 WHERE wa_message_id = $1 AND status <> 'failed'", [s.id, s.status]);
   }
   return true;
 }
 
-async function handleMessage(m: WaMessage, profileName: string): Promise<boolean> {
+async function handleMessage(m: WaMessage, profileName: string, later: Task[]): Promise<boolean> {
   const waId = normalizeWaId(m.from ?? "");
   if (!waId || !m.id) return false;
   // Meta retries webhooks; the unique message id makes this idempotent.
@@ -122,12 +143,12 @@ async function handleMessage(m: WaMessage, profileName: string): Promise<boolean
   }
 
   await q("UPDATE contacts SET flow_state = $2::jsonb WHERE id = $1", [contact.id, JSON.stringify(result.state)]);
-  for (const e of result.effects) await applyEffect(contact, e);
+  for (const e of result.effects) await applyEffect(contact, e, later);
   for (const r of result.replies) await sendToContact(contact, r);
   return true;
 }
 
-async function applyEffect(contact: Contact, e: Effect) {
+async function applyEffect(contact: Contact, e: Effect, later: Task[]) {
   if (e.type === "set_stage") {
     await q("UPDATE contacts SET stage = $2 WHERE id = $1", [contact.id, e.stage]);
   } else if (e.type === "needs_human") {
@@ -146,7 +167,7 @@ async function applyEffect(contact: Contact, e: Effect) {
     );
     await q("UPDATE contacts SET area = $2, needs_human = TRUE, assigned_to = COALESCE($3, assigned_to) WHERE id = $1", [contact.id, e.area, cfg.visitOwnerUserId]);
     await logEvent(contact.id, "visit_booked", e);
-    if (visit && sheetsConfigured()) await syncVisitToSheet(visit.id);
+    if (visit && sheetsConfigured()) later.push(() => syncVisitToSheet(visit.id));
   }
   if (e.type !== "book_visit") await logEvent(contact.id, e.type, e);
 }

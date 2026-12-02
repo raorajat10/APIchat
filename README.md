@@ -27,4 +27,9 @@ With no WhatsApp token the app runs in **test mode**: nothing is sent, and bot b
 2. Meta: a system-user token with `whatsapp_business_messaging`, the phone number ID and the app secret go in the `WHATSAPP_*` variables.
 3. Webhook: in the Meta app, set the callback URL to `https://<domain>/api/webhooks/whatsapp`, the verify token to `WHATSAPP_VERIFY_TOKEN`, and subscribe to `messages`.
 4. Sheet: share the visits sheet with the service account email; header row: Booked at, Name, Mobile, Area, Visit date, Slot, Status, Owner, Source, Visit ID.
-5. Scheduler: call `GET /api/cron/campaigns` every minute with `Authorization: Bearer $CRON_SECRET`.
+5. Scheduler: call `GET /api/cron/campaigns` every minute with `Authorization: Bearer $CRON_SECRET` (Vercel Hobby crons run only once a day: use cron-job.org or Vercel Pro).
+6. Templates: set `WHATSAPP_WABA_ID` so the Campaigns screen lists approved templates.
+7. Monitoring: point an uptime monitor at `GET /api/health` (503 when the database is down).
+
+## Checks
+`npx tsc --noEmit`, `npm run lint`, `npm test`, `npm run build`. GitHub Actions runs them on every push.

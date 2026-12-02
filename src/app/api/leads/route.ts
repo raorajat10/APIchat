@@ -1,6 +1,6 @@
 import { one, q } from "@/db";
-import { ApiError, route, STAGES, str } from "@/lib/api";
-import { normalizeWaId } from "@/lib/messaging";
+import { ApiError, route, str } from "@/lib/api";
+import { importLeads } from "@/lib/leads";
 
 export const GET = route(async ({ url }) => {
   const stage = str(url.searchParams.get("stage"), 40);
@@ -29,31 +29,5 @@ export const GET = route(async ({ url }) => {
 export const POST = route(async ({ body, user }) => {
   const list = Array.isArray(body.leads) ? (body.leads as Record<string, unknown>[]) : [body];
   if (list.length > 5000) throw new ApiError(400, "Ek baar mein 5000 tak leads import karein.");
-  let added = 0;
-  let updated = 0;
-  const skipped: string[] = [];
-  for (const l of list) {
-    const wa = normalizeWaId(String(l.mobile ?? l.wa_id ?? ""));
-    if (wa.length < 11 || wa.length > 15) {
-      skipped.push(String(l.mobile ?? ""));
-      continue;
-    }
-    const stage = STAGES.includes(String(l.stage)) ? String(l.stage) : "Qualified";
-    const optIn = l.opt_in === true || /^(y|yes|true|1)$/i.test(String(l.opt_in ?? ""));
-    const r = await one<{ inserted: boolean }>(
-      `INSERT INTO contacts (wa_id, name, area, source, stage, segment, opt_in, opt_in_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $7 THEN now() END)
-       ON CONFLICT (wa_id) DO UPDATE SET
-         name = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE contacts.name END,
-         area = CASE WHEN EXCLUDED.area <> '' THEN EXCLUDED.area ELSE contacts.area END,
-         source = CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source ELSE contacts.source END,
-         opt_in = contacts.opt_in OR (EXCLUDED.opt_in AND contacts.stage <> 'Opted out'),
-         opt_in_at = COALESCE(contacts.opt_in_at, EXCLUDED.opt_in_at)
-       RETURNING (xmax = 0) AS inserted`,
-      [wa, str(l.name, 80), str(l.area, 80), str(l.source, 60) || "Import by " + user.name, stage, str(l.segment, 10) || "B2C", optIn],
-    );
-    if (r?.inserted) added++;
-    else updated++;
-  }
-  return { added, updated, skipped };
+  return importLeads(list, user.name);
 }, "manager");

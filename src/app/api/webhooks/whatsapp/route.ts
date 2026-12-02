@@ -1,4 +1,7 @@
+import { after } from "next/server";
 import { handleWebhook, WebhookBody } from "@/lib/inbound";
+
+export const maxDuration = 60;
 import { verifySignature } from "@/lib/whatsapp";
 
 // Meta calls GET once to verify the URL, then POSTs every message and status.
@@ -15,7 +18,8 @@ export async function POST(req: Request) {
   const raw = await req.text();
   if (!verifySignature(raw, req.headers.get("x-hub-signature-256"))) return new Response("Bad signature", { status: 401 });
   try {
-    await handleWebhook(JSON.parse(raw) as WebhookBody);
+    // Google Sheet sync runs after the response so Meta gets its 200 quickly.
+    await handleWebhook(JSON.parse(raw) as WebhookBody, (task) => after(task));
   } catch (e) {
     // Return 200 anyway: a 5xx makes Meta retry the same payload for hours.
     console.error("webhook error", e);

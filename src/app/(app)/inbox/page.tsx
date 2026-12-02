@@ -21,6 +21,7 @@ export default function Inbox() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const { data: me } = useLoad<Me>("/api/me");
+  const canned = useLoad<{ replies: { id: number; title: string; body: string }[] }>("/api/canned");
   const list = useLoad<{ chats: Chat[] }>(`/api/chats?filter=${filter}&q=${encodeURIComponent(search)}`, 5000);
   const chat = useLoad<Detail>(sel ? `/api/chats/${sel}` : null, 4000);
   const box = useRef<HTMLDivElement>(null);
@@ -125,6 +126,7 @@ export default function Inbox() {
                 return (
                   <div key={m.id} className={`flex ${m.direction === "out" ? "justify-end" : "justify-start"}`}>
                     <div className={`max-w-[78%] rounded-2xl px-3 py-2 shadow-sm ${m.direction === "out" ? (m.status === "failed" ? "rounded-tr-sm bg-red-100" : "rounded-tr-sm bg-[#dcf1ff]") : "rounded-tl-sm bg-white"}`}>
+                      {m.direction === "in" ? <Media m={m} live={!me?.dryRun} /> : null}
                       <div className="whitespace-pre-wrap break-words">{opts.length ? m.payload?.text : m.body}</div>
                       {opts.length ? (
                         <div className="mt-2 flex flex-wrap gap-1.5">
@@ -146,6 +148,13 @@ export default function Inbox() {
             {err ? <div className="border-t border-red-200 bg-red-50 px-4 py-2 text-sm text-accent">{err}</div> : null}
             {!open ? <div className="border-t border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-800">24 ghante ki window band hai. Is customer ko ab sirf approved template (campaign) bheja ja sakta hai.</div> : null}
             <div className="flex items-end gap-2 border-t border-line bg-white p-3">
+              {canned.data?.replies.length ? (
+                <select className="h-11 w-28 shrink-0 rounded-lg border border-line bg-white px-2 text-sm" value="" disabled={!open} aria-label="Quick reply"
+                  onChange={(e) => { const r = canned.data!.replies.find((x) => String(x.id) === e.target.value); if (r) setText(r.body.replace(/\{name\}/g, (c.name || c.profile_name || "").split(" ")[0] || "जी")); }}>
+                  <option value="">Quick reply</option>
+                  {canned.data.replies.map((r) => <option key={r.id} value={r.id}>{r.title}</option>)}
+                </select>
+              ) : null}
               <textarea className={inputCls + " h-11 max-h-36 resize-none"} placeholder={open ? "Reply likhein (Ctrl + Enter se bhejein)" : "Window band hai"} disabled={!open} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.ctrlKey && e.key === "Enter") send(); }} />
               <Button onClick={send} disabled={!open || busy || !text.trim()}>Send</Button>
             </div>
@@ -185,6 +194,22 @@ export default function Inbox() {
       ) : null}
     </div>
   );
+}
+
+// Photo / PDF / voice note sent by the customer, loaded through our server.
+function Media({ m, live }: { m: Msg; live: boolean }) {
+  if (!["image", "sticker", "audio", "video", "document"].includes(m.type) || !live) return null;
+  const src = `/api/media/${m.id}`;
+  if (m.type === "image" || m.type === "sticker") {
+    return (
+      <a href={src} target="_blank" rel="noreferrer" className="mb-1 block">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={src} alt="Customer ki photo" className="max-h-64 rounded-lg" loading="lazy" />
+      </a>
+    );
+  }
+  if (m.type === "audio") return <audio controls src={src} className="mb-1 max-w-full" />;
+  return <a href={src} target="_blank" rel="noreferrer" className="mb-1 inline-block rounded-lg border border-line bg-canvas px-2.5 py-1.5 text-xs font-medium text-brand">📎 {m.type === "video" ? "Video dekhein" : "File kholein"}</a>;
 }
 
 function Side({ label, children }: { label: string; children: React.ReactNode }) {

@@ -1,6 +1,9 @@
 import { campaignTick } from "@/lib/campaigns";
 import { currentUser } from "@/lib/auth";
 
+export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
 // Called every minute by the host's scheduler (Authorization: Bearer CRON_SECRET),
 // or by a logged-in manager pressing "Send next batch".
 export async function GET(req: Request) {

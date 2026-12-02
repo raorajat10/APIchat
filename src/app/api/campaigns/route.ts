@@ -32,10 +32,12 @@ export const POST = route(async ({ body, user }) => {
   if (!name || !/^[a-z0-9_]+$/.test(template)) throw new ApiError(400, "Campaign ka naam aur approved template ka sahi naam (jaise sarvatra_zero_investment) bharein.");
   const image = str(body.header_image_url, 500);
   if (image && !/^https:\/\//.test(image)) throw new ApiError(400, "Header image ka link https:// se shuru hona chahiye.");
+  const params = (Array.isArray(body.body_params) ? (body.body_params as unknown[]) : []).slice(0, 10).map((p) => str(p, 1000));
+  if (params.some((p) => !p)) throw new ApiError(400, "Template ke saare variables bharein.");
   const stages = (Array.isArray(body.stages) ? (body.stages as unknown[]).map(String) : []).filter((s) => STAGES.includes(s));
   const c = await one<{ id: number }>(
     "INSERT INTO campaigns (name, template_name, template_language, header_image_url, body_params, created_by) VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id",
-    [name, template, str(body.template_language, 10) || "hi", image, JSON.stringify(Array.isArray(body.body_params) ? body.body_params : []), user.id],
+    [name, template, str(body.template_language, 10) || "hi", image, JSON.stringify(params), user.id],
   );
   const recipients = await addRecipients(c!.id, stages, str(body.area, 80));
   return { id: c!.id, recipients };

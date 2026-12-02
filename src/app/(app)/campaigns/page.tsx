@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 
 type Campaign = { id: number; name: string; template_name: string; status: string; created_at: string; total: number; sent: number; delivered: number; read: number; failed: number; skipped: number; replied: number };
+type Template = { name: string; language: string; status: string; category: string; body: string; bodyParams: number; headerFormat: string; buttons: string[] };
 const TONE: Record<string, string> = { running: "bg-emerald-100 text-emerald-700", draft: "bg-slate-100 text-slate-700", paused: "bg-amber-100 text-amber-800", done: "bg-blue-100 text-blue-700" };
 
 export default function Campaigns() {
@@ -55,7 +56,17 @@ export default function Campaigns() {
 
 function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { data: me } = useLoad<{ stages: string[] }>("/api/me");
+  const { data: tpl } = useLoad<{ templates: Template[]; note?: string }>("/api/templates");
   const [f, setF] = useState({ name: "", template_name: "", template_language: "hi", header_image_url: "", area: "" });
+  const [params, setParams] = useState<string[]>([]);
+  const approved = (tpl?.templates ?? []).filter((t) => t.status === "APPROVED");
+  const chosen = approved.find((t) => t.name === f.template_name && t.language === f.template_language);
+  function pick(key: string) {
+    const t = approved.find((x) => x.name + "|" + x.language === key);
+    if (!t) return;
+    setF({ ...f, template_name: t.name, template_language: t.language });
+    setParams(Array.from({ length: t.bodyParams }, (_, i) => (i === 0 ? "{name}" : "")));
+  }
   const [stages, setStages] = useState<string[]>(["Qualified"]);
   const [eligible, setEligible] = useState<number | null>(null);
   const [msg, setMsg] = useState("");
@@ -64,7 +75,9 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
   }, [stages]);
   async function save() {
     try {
-      const r = await api<{ recipients: number }>("/api/campaigns", { body: { ...f, stages } });
+      if (chosen?.headerFormat === "IMAGE" && !f.header_image_url) throw new Error("Is template mein header image hai: image ka https:// link bharein.");
+      if (params.some((p) => !p.trim())) throw new Error("Template ke saare variables ({{1}}, {{2}}...) bharein.");
+      const r = await api<{ recipients: number }>("/api/campaigns", { body: { ...f, stages, body_params: params } });
       setMsg(`Campaign ban gaya, ${r.recipients} leads judi. Ab list mein "Start" dabayein.`);
       onDone();
     } catch (e) {
@@ -76,7 +89,30 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
     <Modal title="Naya campaign" onClose={onClose}>
       <div className="space-y-3">
         <Field label="Campaign ka naam"><input className={inputCls} value={f.name} onChange={up("name")} placeholder="Zero investment, Dec week 1" /></Field>
-        <Field label="Template ka naam (Meta par approved)" hint="Bilkul wahi naam jo WhatsApp Manager mein hai."><input className={inputCls} value={f.template_name} onChange={up("template_name")} placeholder="sarvatra_zero_investment" /></Field>
+        {approved.length ? (
+          <Field label="Approved template (Meta se)">
+            <select className={inputCls} value={chosen ? chosen.name + "|" + chosen.language : ""} onChange={(e) => pick(e.target.value)}>
+              <option value="">Template chunein</option>
+              {approved.map((t) => <option key={t.name + t.language} value={t.name + "|" + t.language}>{t.name} ({t.language}, {t.category.toLowerCase()})</option>)}
+            </select>
+          </Field>
+        ) : (
+          <Field label="Template ka naam (Meta par approved)" hint={tpl?.note || "Bilkul wahi naam jo WhatsApp Manager mein hai."}><input className={inputCls} value={f.template_name} onChange={up("template_name")} placeholder="sarvatra_zero_investment" /></Field>
+        )}
+        {chosen ? (
+          <div className="rounded-lg bg-canvas px-3 py-2 text-xs">
+            <div className="whitespace-pre-wrap">{chosen.body}</div>
+            {chosen.buttons.length ? <div className="mt-1.5 text-mute">Buttons: {chosen.buttons.join(" · ")}</div> : null}
+          </div>
+        ) : null}
+        {params.map((p, i) => (
+          <Field key={i} label={`Variable {{${i + 1}}}`} hint={i === 0 ? "{name} = customer ka pehla naam" : undefined}>
+            <input className={inputCls} value={p} onChange={(e) => setParams(params.map((x, j) => (j === i ? e.target.value : x)))} />
+          </Field>
+        ))}
+        {!approved.length ? (
+          <Button kind="ghost" onClick={() => setParams([...params, ""])}>+ Template variable jodein</Button>
+        ) : null}
         <div className="grid grid-cols-2 gap-3">
           <Field label="Language code"><input className={inputCls} value={f.template_language} onChange={up("template_language")} /></Field>
           <Field label="Sirf is area ko (optional)"><input className={inputCls} value={f.area} onChange={up("area")} /></Field>

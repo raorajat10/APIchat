@@ -112,6 +112,24 @@ export async function sendWhatsApp(to: string, m: Outbound): Promise<SendResult>
   }
 }
 
+// Downloads a file a customer sent (photo of the bill, PDF, voice note).
+// Meta gives a media id; the id resolves to a short-lived URL that needs the token.
+export async function fetchMedia(mediaId: string): Promise<{ ok: true; body: ArrayBuffer; type: string } | { ok: false; error: string }> {
+  if (isDryRun()) return { ok: false, error: "Test mode: media download nahi hota." };
+  const version = process.env.WHATSAPP_API_VERSION || "v21.0";
+  const auth = { Authorization: `Bearer ${process.env.WHATSAPP_TOKEN}` };
+  try {
+    const meta = await fetch(`https://graph.facebook.com/${version}/${encodeURIComponent(mediaId)}`, { headers: auth, signal: AbortSignal.timeout(15000) });
+    const info = (await meta.json().catch(() => ({}))) as { url?: string; mime_type?: string };
+    if (!meta.ok || !info.url) return { ok: false, error: `Media nahi mila (HTTP ${meta.status})` };
+    const file = await fetch(info.url, { headers: auth, signal: AbortSignal.timeout(30000) });
+    if (!file.ok) return { ok: false, error: `Media download fail (HTTP ${file.status})` };
+    return { ok: true, body: await file.arrayBuffer(), type: info.mime_type || file.headers.get("content-type") || "application/octet-stream" };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 // Meta signs every webhook body with the app secret (X-Hub-Signature-256).
 export function verifySignature(rawBody: string, header: string | null): boolean {
   const secret = process.env.WHATSAPP_APP_SECRET;

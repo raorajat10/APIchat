@@ -48,7 +48,48 @@ function Editor({ initial }: { initial: Flow }) {
           <h2 className="text-sm font-semibold">Bot ke messages</h2>
           {TEXTS.map(([k, label]) => (<Field key={k} label={label}><textarea className={inputCls + " h-20"} value={f.text[k] ?? ""} onChange={(e) => setF({ ...f, text: { ...f.text, [k]: e.target.value } })} /></Field>))}
         </Card>
+        <Canned />
       </div>
     </Page>
+  );
+}
+
+// Quick replies the team picks in the inbox. {name} becomes the customer's first name.
+function Canned() {
+  const { data, reload } = useLoad<{ replies: { id: number; title: string; body: string }[] }>("/api/canned");
+  const [t, setT] = useState({ title: "", body: "" });
+  const [msg, setMsg] = useState("");
+  async function add() {
+    try {
+      await api("/api/canned", { body: t });
+      setT({ title: "", body: "" });
+      setMsg("");
+      reload();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function del(id: number) {
+    if (!confirm("Yeh quick reply hatayein?")) return;
+    await api(`/api/canned?id=${id}`, { method: "DELETE" }).catch(() => {});
+    reload();
+  }
+  return (
+    <Card className="space-y-3 p-4 lg:col-span-2">
+      <h2 className="text-sm font-semibold">Inbox quick replies</h2>
+      <p className="text-xs text-mute">Team inbox mein ek click se yeh message bhar sakti hai. {"{name}"} likhne par customer ka pehla naam aa jayega.</p>
+      {(data?.replies ?? []).map((r) => (
+        <div key={r.id} className="flex items-start gap-2 rounded-lg border border-line p-2 text-sm">
+          <div className="min-w-0 flex-1"><div className="font-medium">{r.title}</div><div className="whitespace-pre-wrap text-xs text-mute">{r.body}</div></div>
+          <Button kind="danger" onClick={() => del(r.id)}>Hatayein</Button>
+        </div>
+      ))}
+      <div className="grid gap-2 sm:grid-cols-[180px_1fr_auto]">
+        <input className={inputCls} placeholder="Title (jaise: Address)" value={t.title} onChange={(e) => setT({ ...t, title: e.target.value })} />
+        <textarea className={inputCls + " h-11"} placeholder="Message" value={t.body} onChange={(e) => setT({ ...t, body: e.target.value })} />
+        <Button onClick={add} disabled={!t.title.trim() || !t.body.trim()}>Jodein</Button>
+      </div>
+      {msg ? <p className="text-sm text-accent">{msg}</p> : null}
+    </Card>
   );
 }

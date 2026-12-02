@@ -1,0 +1,81 @@
+# Sarvatra WhatsApp Desk
+
+Read this first. It is the full context for this project.
+
+## Who and why
+- Owner: director of Sarvatra Energy Pvt Ltd, a rooftop solar company in Jaipur (B2C and B2B).
+- He is not a programmer. **Reply to him in simple Hinglish**, short and direct. Say plainly what is done, what is not, and what he must do himself.
+- Goal: the company's own WhatsApp API software, replacing the paid Goforsys panel (wa.goforsys.com). It sends approved marketing templates to qualified leads, runs a button-based auto-reply flow that books a free site visit, puts each booking in a Google Sheet, and gives the team a chat room.
+- Team that will use it: telecallers (agents), Tushar (team leader, owns site visits), Deepak (manager), the director (admin).
+
+## What the product does
+1. **Leads**: import qualified leads (paste from a sheet), track opt-in.
+2. **Campaigns**: send a Meta-approved template to opt-in leads only.
+3. **Auto-reply flow** (buttons and lists only, no keyword triggers):
+   - Template buttons: "साइट विज़िट बुक करें", "और जानकारी", "हाँ, कॉल करें", "अभी नहीं".
+   - Visit: Area (list) → Day (list, starts tomorrow) → Time slot (buttons) → Confirm → visit saved, appended to Google Sheet, stage "Visit booked", assigned to the visit owner, chat flagged "Jawab baaki".
+   - Info: Subsidy / Loan-EMI / Savings, each answer ends with a visit button.
+   - Any free text = hand over to a person (one acknowledgement, then silent). STOP = opt-out.
+4. **Inbox**: team chat room with stage, assignment, notes, star, close, snooze, 24-hour window guard.
+5. **Site visits**: list, owner, status, Sheet sync.
+6. **Team**: admin / manager / agent roles. CSV export for leads, visits, campaigns (manager and admin).
+
+## Stack
+- Next.js 16 (App Router, TypeScript), React 19, Tailwind CSS 4. **This Next.js version has breaking changes; read `node_modules/next/dist/docs/` before using an API you are unsure of** (see AGENTS.md).
+- Database: Postgres through a tiny wrapper in `src/db/index.ts` (raw SQL, no ORM). With no `DATABASE_URL` it uses PGlite (a file or in-memory Postgres) so the app runs locally with no server.
+- WhatsApp Cloud API called directly (`src/lib/whatsapp.ts`). With no `WHATSAPP_TOKEN` it is in **dry-run / test mode**: nothing is sent, fake message ids are returned.
+- Google Sheets through a service account (`src/lib/sheets.ts`).
+- Auth: email + password (bcrypt), JWT session cookie (`src/lib/auth.ts`).
+
+## Map of the code
+- `src/db/migrations.ts`: versioned SQL. **Add a new entry at the end; never edit an applied one.**
+- `src/lib/flow.ts`: the flow engine. Pure function `runFlow(config, state, input)` → next state, replies, effects.
+- `src/lib/inbound.ts`: webhook processing (idempotent on WhatsApp message id), applies flow effects, Sheet sync.
+- `src/lib/messaging.ts`: `sendToContact` (enforces the 24-hour window for non-template messages), helpers.
+- `src/lib/campaigns.ts`: eligibility rules and `campaignTick` (batch sender).
+- `src/lib/settings.ts`: flow config defaults (areas, slots, all bot texts) stored in the `settings` table.
+- `src/lib/api.ts`: `route()` wrapper for API handlers (login, role, JSON, errors).
+- `src/app/api/**`: route handlers. `src/app/(app)/**`: screens. `src/components/ui.tsx`, `Shell.tsx`: shared UI.
+- `src/lib/leads.ts`: bulk lead import (chunks of 500, one row per number).
+- `src/app/api/templates`: approved templates from Meta (needs `WHATSAPP_WABA_ID`). `api/media/[id]`: streams a file a customer sent. `api/canned`: inbox quick replies. `api/health`: uptime check.
+- `scripts/simulate.ts`: end-to-end booking conversation against the real handler.
+- `scripts/test-campaigns.ts`: campaign rules (opt-in, quiet hours, weekly limit, crash recovery, Meta 131050 opt-out, bulk import).
+- `.github/workflows/ci.yml`: type-check, lint, `npm test`, build on every push.
+
+## Rules that must not be weakened
+- Marketing templates go **only to opt-in contacts**; never to "Opted out" or "Wrong number".
+- Max 2 campaign messages per lead per 7 days; no sends 21:00 to 09:00 IST; daily cap; batches of 20.
+- Free-form messages only inside 24 hours of the customer's last message.
+- Webhook POST must verify `X-Hub-Signature-256`; always answer 200 after verification.
+- `/api/dev/simulate` works only in dry-run mode.
+- Never put secrets in code or in git. `.env.local` is ignored; `.env.example` lists the variables. The owner enters passwords, tokens and keys himself.
+- Do not claim marketing facts the owner has not confirmed (prices, subsidy amounts, customer counts).
+
+## Commands
+```
+npm install
+npm run dev            # needs .env.local with AUTH_SECRET, ADMIN_EMAIL, ADMIN_PASSWORD
+npx tsc --noEmit
+npm run lint
+npm run build
+npm test                      # both scripts must print RESULT: PASS
+```
+Run type-check, lint and the simulation after every change.
+
+## Status (2 Dec 2026)
+Done and tested in test mode: everything listed above, including snooze and CSV export.
+
+Production hardening (2 Dec 2026): DB-backed login limit, migration lock, stuck-batch recovery (`claimed_at`), Meta 131050 → opt-out, Sheet sync after the webhook response (`after()`), batched lead import, security headers, `/api/health`, CI. Features added: template list from Meta + template variables in the campaign form, inbound media viewer (bill photos, PDFs, voice notes), inbox quick replies (managed on the Flow page).
+
+Not done yet:
+- Real WhatsApp, real Postgres and real Google Sheet have never been connected or tested.
+- Deployment (planned: GitHub repo `raorajat10/APIchat` → Vercel, Postgres on Neon or Supabase, a once-a-minute scheduler calling `GET /api/cron/campaigns` with `Authorization: Bearer $CRON_SECRET`). Vercel Hobby cron runs only daily, so use cron-job.org (free) or Vercel Pro.
+- `WHATSAPP_API_VERSION` defaults to v21.0; set it to the current Graph API version at go-live.
+- Subsidy text in `settings.ts` (₹78,000 PM Surya Ghar) needs the owner's confirmation.
+- Features still open, in suggested order: send media (image/PDF) from the inbox, drip sequences, Facebook Lead Ads intake, teams.
+- A new Meta template with the button "साइट विज़िट बुक करें" (the existing draft `sarvatra_zero_investment` has "हाँ, कॉल करें" / "अभी नहीं").
+
+Known facts:
+- WhatsApp number +91 82335 55060, WABA 3070878869934122. It is also connected to Goforsys and to two Zapier workflows ("Sarvatra WA Panel: ..."); those Zapier workflows must be turned off when this app's webhook goes live.
+- Project folder is inside OneDrive; `node_modules` there can slow the laptop.
+- Brand colours: blue #1860A8, red #D8222A, yellow #F0C018. Logo: `public/logo.png` (transparent; never put a background behind it).

@@ -27,12 +27,21 @@ export async function addRecipients(campaignId: number, stages: string[], area: 
 
 // Sends the next batch of every running campaign. Called by a scheduler
 // every minute; safe to call again while a batch is in flight.
-export async function campaignTick(): Promise<{ sent: number; failed: number; skipped: number; note?: string }> {
+export async function campaignTick(now: Date = new Date()): Promise<{ sent: number; failed: number; skipped: number; note?: string }> {
   const rules = { ...DEFAULT_RULES, ...(await getSetting<Partial<CampaignRules>>("campaign_rules", {})) };
-  const h = istHour();
+  const h = istHour(now);
   const quiet = rules.quietStartHour > rules.quietEndHour ? h >= rules.quietStartHour || h < rules.quietEndHour : h >= rules.quietStartHour && h < rules.quietEndHour;
   if (quiet) return { sent: 0, failed: 0, skipped: 0, note: "quiet hours" };
   await q("UPDATE campaigns SET status = 'running' WHERE status = 'scheduled' AND scheduled_at <= now()");
+  // A batch that crashed half-way (timeout, deploy) leaves rows in 'sending'.
+  // Release them after 10 minutes; a row whose message did go out is marked sent
+  // so nobody gets the same template twice.
+  await q(
+    `UPDATE campaign_recipients r SET claimed_at = NULL,
+       status = CASE WHEN EXISTS (SELECT 1 FROM messages m WHERE m.campaign_id = r.campaign_id AND m.contact_id = r.contact_id AND m.direction = 'out' AND m.status <> 'failed')
+                THEN 'sent' ELSE 'pending' END
+     WHERE r.status = 'sending' AND (r.claimed_at IS NULL OR r.claimed_at < now() - interval '10 minutes')`,
+  );
   const today = await one<{ n: number }>("SELECT count(*)::int AS n FROM campaign_recipients WHERE sent_at > now() - interval '24 hours'");
   let budget = Math.min(rules.perTick, rules.dailyCap - (today?.n ?? 0));
   const out = { sent: 0, failed: 0, skipped: 0 };
@@ -45,7 +54,7 @@ export async function campaignTick(): Promise<{ sent: number; failed: number; sk
     if (budget <= 0) break;
     // Claim rows first so two overlapping ticks never send the same message twice.
     const batch = await q<{ id: number; contact_id: number }>(
-      `UPDATE campaign_recipients SET status = 'sending' WHERE id IN (
+      `UPDATE campaign_recipients SET status = 'sending', claimed_at = now() WHERE id IN (
          SELECT id FROM campaign_recipients WHERE campaign_id = $1 AND status = 'pending' ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED
        ) RETURNING id, contact_id`,
       [c.id, budget],
@@ -70,7 +79,7 @@ export async function campaignTick(): Promise<{ sent: number; failed: number; sk
           name: c.template_name,
           language: c.template_language,
           headerImageUrl: c.header_image_url || undefined,
-          bodyParams: (c.body_params ?? []).map((p) => String(p).replace("{name}", first)),
+          bodyParams: (c.body_params ?? []).map((p) => String(p).replace(/\{name\}/g, first)),
           preview: `[Template: ${c.template_name}]`,
         },
         { sentBy: "campaign: " + c.name, campaignId: c.id },

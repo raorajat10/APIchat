@@ -107,4 +107,27 @@ CREATE TABLE events (
     id: 2,
     sql: `ALTER TABLE contacts ADD COLUMN snoozed_until TIMESTAMPTZ;`,
   },
+  {
+    // claimed_at lets a crashed batch be picked up again; login_attempts makes
+    // the login limit work across serverless instances; canned replies for the inbox.
+    id: 3,
+    sql: `
+ALTER TABLE campaign_recipients ADD COLUMN claimed_at TIMESTAMPTZ;
+CREATE TABLE login_attempts (
+  email TEXT PRIMARY KEY,
+  n INTEGER NOT NULL DEFAULT 0,
+  until TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE canned_replies (
+  id SERIAL PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX visits_contact_idx ON visits (contact_id);
+CREATE INDEX contacts_stage_idx ON contacts (stage);
+CREATE INDEX messages_campaign_idx ON messages (contact_id, created_at) WHERE campaign_id IS NOT NULL;
+`,
+  },
 ];
