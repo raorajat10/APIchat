@@ -16,11 +16,11 @@ async function create(): Promise<Db> {
   if (url) {
     const { Pool } = await import("pg");
     const pool = new Pool({
-      connectionString: url,
+      connectionString: withoutSslMode(url),
       max: 5,
       idleTimeoutMillis: 10000,
       connectionTimeoutMillis: 10000,
-      ssl: /localhost|127\.0\.0\.1/.test(url) ? undefined : { rejectUnauthorized: true },
+      ssl: sslFor(url),
     });
     // A dropped idle connection must not crash the process.
     pool.on("error", (e) => console.error("pg pool error", e.message));
@@ -33,16 +33,19 @@ async function create(): Promise<Db> {
         await pool.query(sql);
       },
     };
-    // Several serverless instances can start at once: only one may migrate.
+    // Migrations run on one connection inside one transaction. The lock is a
+    // transaction lock, so it also works through Supabase's transaction pooler
+    // (port 6543), where a session lock could land on another connection.
     const client = await pool.connect();
     try {
-      await client.query("SELECT pg_advisory_lock(727001)");
-      await migrate({
-        query: async <T,>(sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows as T[],
-        exec: async (sql: string) => void (await client.query(sql)),
-      });
+      await migrate(
+        {
+          query: async <T,>(sql: string, params: unknown[] = []) => (await client.query(sql, params)).rows as T[],
+          exec: async (sql: string) => void (await client.query(sql)),
+        },
+        true,
+      );
     } finally {
-      await client.query("SELECT pg_advisory_unlock(727001)").catch(() => {});
       client.release();
     }
     return db;
@@ -69,12 +72,50 @@ async function create(): Promise<Db> {
   return db;
 }
 
-async function migrate(db: Db) {
-  await db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
-  const done = new Set((await db.query<{ id: number }>("SELECT id FROM schema_migrations")).map((r) => Number(r.id)));
-  for (const m of MIGRATIONS) {
-    if (done.has(m.id)) continue;
-    await db.exec("BEGIN;" + m.sql + `;INSERT INTO schema_migrations (id) VALUES (${m.id});COMMIT;`);
+// All pending migrations apply together or not at all. With `lock`, several
+// serverless instances starting at once wait for each other.
+async function migrate(db: Db, lock = false) {
+  await db.exec("BEGIN");
+  try {
+    if (lock) await db.query("SELECT pg_advisory_xact_lock(727001)");
+    await db.exec("CREATE TABLE IF NOT EXISTS schema_migrations (id INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())");
+    const done = new Set((await db.query<{ id: number }>("SELECT id FROM schema_migrations")).map((r) => Number(r.id)));
+    for (const m of MIGRATIONS) {
+      if (done.has(m.id)) continue;
+      await db.exec(m.sql);
+      await db.query("INSERT INTO schema_migrations (id) VALUES ($1)", [m.id]);
+    }
+    await db.exec("COMMIT");
+  } catch (e) {
+    await db.exec("ROLLBACK").catch(() => {});
+    throw e;
+  }
+}
+
+// TLS for the database connection. Local Postgres: none. Supabase signs its
+// certificates with its own root CA: put that CA (Supabase > Database >
+// Settings > SSL certificate) in DATABASE_CA_CERT to verify it fully;
+// without it the connection is still encrypted but the server is not verified.
+function sslFor(url: string) {
+  if (/localhost|127\.0\.0\.1/.test(url)) return undefined;
+  const ca = process.env.DATABASE_CA_CERT?.replace(/\\n/g, "\n").trim();
+  if (ca) return { ca, rejectUnauthorized: true };
+  if (/supabase\.(co|com)/.test(url)) {
+    console.warn("DATABASE_CA_CERT is not set: database traffic is encrypted but the certificate is not verified.");
+    return { rejectUnauthorized: false };
+  }
+  return { rejectUnauthorized: true };
+}
+
+// An sslmode in the URL would override the TLS settings above.
+function withoutSslMode(url: string): string {
+  if (!/[?&]sslmode=/.test(url)) return url;
+  try {
+    const u = new URL(url);
+    u.searchParams.delete("sslmode");
+    return u.toString();
+  } catch {
+    return url;
   }
 }
 

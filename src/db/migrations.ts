@@ -130,4 +130,23 @@ CREATE INDEX contacts_stage_idx ON contacts (stage);
 CREATE INDEX messages_campaign_idx ON messages (contact_id, created_at) WHERE campaign_id IS NOT NULL;
 `,
   },
+  {
+    // Supabase publishes every table in the public schema through its REST
+    // API. Row level security with no policies closes that door; this app
+    // connects as the table owner, which RLS does not limit.
+    id: 4,
+    sql: `
+ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE contacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE campaigns ENABLE ROW LEVEL SECURITY;
+ALTER TABLE messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE campaign_recipients ENABLE ROW LEVEL SECURITY;
+ALTER TABLE visits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE login_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE canned_replies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;
+`,
+  },
 ];
