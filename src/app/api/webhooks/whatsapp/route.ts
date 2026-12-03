@@ -7,8 +7,9 @@ import { verifySignature } from "@/lib/whatsapp";
 // Meta calls GET once to verify the URL, then POSTs every message and status.
 export async function GET(req: Request) {
   const p = new URL(req.url).searchParams;
-  const token = process.env.WHATSAPP_VERIFY_TOKEN;
-  if (token && p.get("hub.mode") === "subscribe" && p.get("hub.verify_token") === token) {
+  // Trim: a space or newline pasted into the hosting dashboard must not break verification.
+  const token = process.env.WHATSAPP_VERIFY_TOKEN?.trim();
+  if (token && p.get("hub.mode") === "subscribe" && p.get("hub.verify_token")?.trim() === token) {
     return new Response(p.get("hub.challenge") ?? "", { status: 200 });
   }
   return new Response("Forbidden", { status: 403 });
