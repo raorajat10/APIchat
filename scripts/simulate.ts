@@ -207,6 +207,8 @@ async function limits() {
   check("STOP: one confirmation, then silence", sOut.length === 1 && sOut[0].body === T.optOut, sOut.map((m) => m.body));
   await s.text("START");
   check("START works again", (await botOut(s.wa)).length === 2);
+  const sc = await one<{ stage: string; opt_in: boolean }>("SELECT stage, opt_in FROM contacts WHERE wa_id = $1", [s.wa]);
+  check("START: opt-in back and stage Interested (campaigns can reach them)", sc?.stage === "Interested" && sc.opt_in, sc);
 
   // Agent replies are never counted.
   const counted = await one<{ n: number }>("SELECT count(*)::int AS n FROM messages WHERE direction = 'out' AND sent_by <> 'bot'");

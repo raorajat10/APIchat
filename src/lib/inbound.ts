@@ -151,7 +151,15 @@ async function applyEffect(contact: Contact, e: Effect, later: Task[]) {
   } else if (e.type === "opt_out") {
     await q("UPDATE contacts SET opt_in = FALSE, stage = 'Opted out' WHERE id = $1", [contact.id]);
   } else if (e.type === "opt_in") {
-    await q("UPDATE contacts SET opt_in = TRUE, opt_in_at = now() WHERE id = $1", [contact.id]);
+    // START: the customer asked for messages again. Leave a later stage (Visit booked,
+    // Converted...) as it is; otherwise they are now an interested lead, and the
+    // "not now" pause ends.
+    await q(
+      `UPDATE contacts SET opt_in = TRUE, opt_in_at = now(), bot_paused_until = NULL,
+         stage = CASE WHEN stage IN ('Opted out', 'New', 'Not now') THEN 'Interested' ELSE stage END
+       WHERE id = $1`,
+      [contact.id],
+    );
   } else if (e.type === "book_visit") {
     const cfg = await getFlowConfig();
     const visit = await one<{ id: number }>(
