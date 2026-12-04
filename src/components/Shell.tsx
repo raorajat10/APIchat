@@ -2,8 +2,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ReactNode } from "react";
-import { useLoad } from "./ui";
+import { ReactNode, useState } from "react";
+import { Button, Field, Modal, api, inputCls, useLoad } from "./ui";
 
 type User = { id: number; name: string; role: string };
 const NAV = [
@@ -56,7 +56,58 @@ export default function Shell({ user, dryRun, children }: { user: User; dryRun: 
         </div>
         <button onClick={logout} className="rounded-lg px-2 py-1.5 text-sm text-mute md:hidden">Logout</button>
       </aside>
-      <main className="min-h-0 min-w-0 flex-1">{children}</main>
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {user.role === "admin" && !dryRun ? <WalletBar /> : null}
+        <div className="min-h-0 flex-1">{children}</div>
+      </main>
     </div>
+  );
+}
+
+type WalletData = { live: boolean; wallet: { amount: number; since: string } | null; month_spent: number | null; spent: number | null; balance: number | null; error: string };
+const inr = (n: number) => "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+
+// Admin only: WhatsApp balance = recharge / budget entered here minus what Meta reports as spent.
+function WalletBar() {
+  const { data, reload } = useLoad<WalletData>("/api/wallet", 10 * 60 * 1000);
+  const [open, setOpen] = useState(false);
+  if (!data?.live) return null;
+  const w = data.wallet;
+  const low = w && data.balance !== null && (data.balance < 500 || data.balance < w.amount * 0.1);
+  return (
+    <div className="flex shrink-0 items-center justify-end gap-3 border-b border-line bg-white px-5 py-1.5 text-sm">
+      {data.month_spent !== null ? <span className="text-xs text-mute">Is mahine kharcha: <b className="text-ink">{inr(data.month_spent)}</b></span> : null}
+      <button onClick={() => setOpen(true)} title="WhatsApp ka recharge / budget badlein" className={`rounded-full border px-3 py-1 font-semibold ${low ? "border-red-200 bg-red-50 text-accent" : "border-emerald-200 bg-emerald-50 text-emerald-700"}`}>
+        {w && data.balance !== null ? `WhatsApp balance: ${inr(data.balance)}` : "WhatsApp balance set karein"}
+      </button>
+      {data.error ? <span className="text-xs text-accent" title={data.error}>Meta se data nahi aaya</span> : null}
+      {open ? <WalletForm data={data} onClose={() => setOpen(false)} onDone={() => { setOpen(false); reload(); }} /> : null}
+    </div>
+  );
+}
+
+function WalletForm({ data, onClose, onDone }: { data: WalletData; onClose: () => void; onDone: () => void }) {
+  const [today] = useState(() => new Date(Date.now() + 19800000).toISOString().slice(0, 10));
+  const [amount, setAmount] = useState(String(data.wallet?.amount ?? ""));
+  const [since, setSince] = useState(data.wallet?.since ?? today);
+  const [msg, setMsg] = useState("");
+  async function save() {
+    try {
+      await api("/api/wallet", { method: "PUT", body: { amount: Number(amount), since } });
+      onDone();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return (
+    <Modal title="WhatsApp balance" onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-xs text-mute">Meta bacha hua balance seedha nahi batata, sirf kharcha batata hai. Isliye: <b>balance = aap ka recharge (ya budget) − us din se Meta ka kharcha</b>. Meta ka kharcha kuch ghante der se update hota hai, isliye yeh andaza hai. Asli bill Meta Business Settings → Billing mein dekhein.</p>
+        {data.wallet ? <p className="rounded-lg bg-canvas px-3 py-2 text-sm">{inr(data.wallet.amount)} ({data.wallet.since} se) − kharcha {inr(data.spent ?? 0)} = <b>{inr(data.balance ?? 0)}</b></p> : null}
+        <Field label="Recharge / budget (₹)"><input type="number" min={1} className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        <Field label="Kis din se (recharge ki date)"><input type="date" max={today} className={inputCls} value={since} onChange={(e) => setSince(e.target.value)} /></Field>
+        <div className="flex items-center gap-3"><Button onClick={save}>Save</Button><span className="text-sm text-accent">{msg}</span></div>
+      </div>
+    </Modal>
   );
 }
