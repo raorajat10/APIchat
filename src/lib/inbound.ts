@@ -1,44 +1,15 @@
 import { one, q } from "@/db";
 import { Effect, FlowState, runFlow } from "./flow";
+import { COUNTED, REASONS, botGuard } from "./limits";
 import { Contact, logEvent, normalizeWaId, sendToContact } from "./messaging";
 import { getFlowConfig } from "./settings";
 import { appendVisitRow, sheetsConfigured } from "./sheets";
-
-type WaMessage = {
-  from?: string;
-  id?: string;
-  timestamp?: string;
-  type?: string;
-  text?: { body?: string };
-  button?: { text?: string; payload?: string };
-  interactive?: { button_reply?: { id?: string; title?: string }; list_reply?: { id?: string; title?: string } };
-  image?: { caption?: string };
-  document?: { caption?: string; filename?: string };
-  location?: { latitude?: number; longitude?: number; name?: string; address?: string };
-};
+import { WaMessage, readMessage } from "./wainput";
 type WaStatus = { id?: string; status?: string; errors?: { code?: number; title?: string; message?: string }[] };
 type WaValue = { messages?: WaMessage[]; statuses?: WaStatus[]; contacts?: { wa_id?: string; profile?: { name?: string } }[] };
 export type WebhookBody = { entry?: { changes?: { field?: string; value?: WaValue }[] }[] };
 
 const STATUS_RANK: Record<string, number> = { sent: 1, delivered: 2, read: 3, failed: 4 };
-
-function readMessage(m: WaMessage): { text: string; replyId: string } {
-  if (m.type === "text") return { text: m.text?.body ?? "", replyId: "" };
-  if (m.type === "button") {
-    // Template quick-reply button. The payload defaults to the button text.
-    return { text: m.button?.text ?? "", replyId: "" };
-  }
-  if (m.type === "interactive") {
-    const r = m.interactive?.button_reply ?? m.interactive?.list_reply;
-    return { text: r?.title ?? "", replyId: r?.id ?? "" };
-  }
-  if (m.type === "location") {
-    const l = m.location;
-    return { text: `[Location] ${l?.name ?? ""} ${l?.address ?? ""} ${l?.latitude ?? ""},${l?.longitude ?? ""}`.trim(), replyId: "" };
-  }
-  const caption = m.image?.caption ?? m.document?.caption ?? m.document?.filename ?? "";
-  return { text: `[${m.type ?? "message"}] ${caption}`.trim(), replyId: "" };
-}
 
 // Slow side work (the Google Sheet) can be handed to the caller to run after
 // the HTTP response, so the customer's reply is not delayed. Without a
@@ -130,19 +101,28 @@ async function handleMessage(m: WaMessage, profileName: string, later: Task[]): 
     return true;
   }
 
-  const result = runFlow(cfg, (contact.flow_state as FlowState) ?? null, input);
-  const paused = contact.bot_paused_until && new Date(contact.bot_paused_until).getTime() > Date.now();
+  // Limits on the bot's paid messages are checked here, once, before the flow.
+  const g = await botGuard(cfg, contact, input, m);
+  if (g.action === "free_text") await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
+  // A typed message stopped by a limit is ordinary chat for the team, not worth a note.
+  const note = (reason: string) =>
+    reason && g.action !== "free_text" ? logEvent(contact.id, "bot_limited", { button: input.text.slice(0, 80), reason, label: REASONS[reason] ?? reason }) : null;
 
-  if (!result.handled) {
-    // Free text: a person should answer. Acknowledge once, not on every message.
-    if (!contact.needs_human && !paused) {
-      await sendToContact(contact, { kind: "text", text: cfg.text.handover });
-    }
-    await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
+  if (g.kind === "skip") {
+    await note(g.reason);
+    return true;
+  }
+  if (g.kind === "reply") {
+    for (const e of g.effects) await applyEffect(contact, e, later);
+    await q("INSERT INTO bot_actions (contact_id, action) VALUES ($1, $2)", [contact.id, g.record]);
+    for (const r of g.replies) await sendToContact(contact, r);
+    await note(g.reason);
     return true;
   }
 
+  const result = runFlow(cfg, (contact.flow_state as FlowState) ?? null, input, new Date(), g.ctx);
   await q("UPDATE contacts SET flow_state = $2::jsonb WHERE id = $1", [contact.id, JSON.stringify(result.state)]);
+  if (COUNTED.includes(g.action)) await q("INSERT INTO bot_actions (contact_id, action) VALUES ($1, $2)", [contact.id, g.action]);
   for (const e of result.effects) await applyEffect(contact, e, later);
   for (const r of result.replies) await sendToContact(contact, r);
   return true;
@@ -154,7 +134,20 @@ async function applyEffect(contact: Contact, e: Effect, later: Task[]) {
   } else if (e.type === "needs_human") {
     await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
   } else if (e.type === "pause_bot") {
-    await q("UPDATE contacts SET bot_paused_until = now() + ($2 || ' days')::interval WHERE id = $1", [contact.id, String(e.days)]);
+    await q("UPDATE contacts SET bot_paused_until = now() + ($2 || ' hours')::interval WHERE id = $1", [contact.id, String(e.hours)]);
+  } else if (e.type === "assign_owner") {
+    const cfg = await getFlowConfig();
+    if (cfg.visitOwnerUserId) await q("UPDATE contacts SET assigned_to = $2 WHERE id = $1", [contact.id, cfg.visitOwnerUserId]);
+  } else if (e.type === "reschedule_visit") {
+    const cfg = await getFlowConfig();
+    const visit = await one<{ id: number }>(
+      `UPDATE visits SET area = $3, visit_date = $4, slot = $5, reschedules = reschedules + 1, status = 'booked', sheet_synced = FALSE
+       WHERE id = $1 AND contact_id = $2 RETURNING id`,
+      [e.visitId, contact.id, e.area, e.date, e.slot],
+    );
+    await q("UPDATE contacts SET area = $2, needs_human = TRUE, assigned_to = COALESCE($3, assigned_to) WHERE id = $1", [contact.id, e.area, cfg.visitOwnerUserId]);
+    await logEvent(contact.id, "visit_rescheduled", e);
+    if (visit && sheetsConfigured()) later.push(() => syncVisitToSheet(visit.id));
   } else if (e.type === "opt_out") {
     await q("UPDATE contacts SET opt_in = FALSE, stage = 'Opted out' WHERE id = $1", [contact.id]);
   } else if (e.type === "opt_in") {
@@ -169,7 +162,7 @@ async function applyEffect(contact: Contact, e: Effect, later: Task[]) {
     await logEvent(contact.id, "visit_booked", e);
     if (visit && sheetsConfigured()) later.push(() => syncVisitToSheet(visit.id));
   }
-  if (e.type !== "book_visit") await logEvent(contact.id, e.type, e);
+  if (e.type !== "book_visit" && e.type !== "reschedule_visit") await logEvent(contact.id, e.type, e);
 }
 
 export async function syncVisitToSheet(visitId: number): Promise<boolean> {

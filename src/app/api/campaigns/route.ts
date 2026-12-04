@@ -6,7 +6,10 @@ export const GET = route(async ({ url }) => {
   if (url.searchParams.get("preview")) {
     const stages = (url.searchParams.get("stages") || "").split(",").filter((s) => STAGES.includes(s));
     const params: unknown[] = [];
-    const extra = stages.length ? ` AND c.stage = ANY($${params.push(stages)}::text[])` : "";
+    const area = str(url.searchParams.get("area"), 80);
+    let extra = stages.length ? ` AND c.stage = ANY(${params.push(stages)}::text[])` : "";
+    // Same filters as addRecipients(), so the count matches the leads that will be added.
+    if (area) extra += ` AND lower(c.area) = lower(${params.push(area)})`;
     const r = await one<{ n: number }>(`SELECT count(*)::int AS n FROM contacts c WHERE ${ELIGIBLE} ${extra}`, params);
     return { eligible: r?.n ?? 0 };
   }

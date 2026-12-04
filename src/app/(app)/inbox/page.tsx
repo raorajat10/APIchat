@@ -4,7 +4,8 @@ import { Badge, Button, api, inputCls, phone, useLoad, when } from "@/components
 
 type Chat = { id: number; wa_id: string; name: string; profile_name: string; stage: string; starred: boolean; needs_human: boolean; chat_status: string; unread_count: number; last_message_text: string; last_message_dir: string; last_message_at: string; last_inbound_at: string | null; assigned_name: string | null; snoozed?: boolean };
 type Msg = { id: number; direction: string; type: string; body: string; payload: { kind?: string; text?: string; buttons?: { id: string; title: string }[]; rows?: { id: string; title: string }[] } | null; status: string; error: string; sent_by: string; created_at: string };
-type Detail = { contact: Chat & { area: string; notes: string; opt_in: boolean; assigned_to: number | null; source: string; snoozed_until: string | null }; messages: Msg[]; visits: { id: number; area: string; visit_date: string; slot: string; status: string }[]; window_open: boolean; now: number };
+type Note = { id: number; label: string; button: string; created_at: string };
+type Detail = { contact: Chat & { area: string; notes: string; opt_in: boolean; assigned_to: number | null; source: string; snoozed_until: string | null }; messages: Msg[]; notes: Note[]; visits: { id: number; area: string; visit_date: string; slot: string; status: string; reschedules?: number }[]; window_open: boolean; now: number };
 type Me = { team: { id: number; name: string }[]; stages: string[]; dryRun: boolean };
 
 const FILTERS = [
@@ -122,9 +123,13 @@ export default function Inbox() {
             <div ref={box} className="min-h-0 flex-1 space-y-2 overflow-auto bg-[#eef1f5] p-4">
               {chat.data!.messages.map((m, i) => {
                 const last = i === chat.data!.messages.length - 1;
+                const next = chat.data!.messages[i + 1];
+                // Limit notes that happened after this message and before the next one.
+                const notes = (chat.data!.notes ?? []).filter((n) => n.created_at >= m.created_at && (!next || n.created_at < next.created_at)).reverse();
                 const opts = m.direction === "out" ? [...(m.payload?.buttons ?? []), ...(m.payload?.rows ?? [])] : [];
                 return (
-                  <div key={m.id} className={`flex ${m.direction === "out" ? "justify-end" : "justify-start"}`}>
+                  <div key={m.id}>
+                  <div className={`flex ${m.direction === "out" ? "justify-end" : "justify-start"}`}>
                     <div className={`max-w-[78%] rounded-2xl px-3 py-2 shadow-sm ${m.direction === "out" ? (m.status === "failed" ? "rounded-tr-sm bg-red-100" : "rounded-tr-sm bg-[#dcf1ff]") : "rounded-tl-sm bg-white"}`}>
                       {m.direction === "in" ? <Media m={m} live={!me?.dryRun} /> : null}
                       <div className="whitespace-pre-wrap break-words">{opts.length ? m.payload?.text : m.body}</div>
@@ -141,6 +146,12 @@ export default function Inbox() {
                         {m.error ? <span className="text-accent"> {m.error}</span> : null}
                       </div>
                     </div>
+                  </div>
+                  {notes.map((n) => (
+                    <div key={"n" + n.id} className="my-1.5 text-center text-[11px] text-mute">
+                      <span className="rounded-full bg-white/70 px-2.5 py-0.5">🤖 Bot ne jawab nahi diya: {n.label} · {when(n.created_at)}</span>
+                    </div>
+                  ))}
                   </div>
                 );
               })}

@@ -77,6 +77,12 @@ async function main() {
   const c4 = await campaign("c4");
   check("opted-out lead not added again", (await addRecipients(c4, [], "")) === 1);
 
+  // Deleting old campaigns must not reset the weekly limit.
+  await q("DELETE FROM campaigns WHERE id IN ($1, $2)", [c1, c2]);
+  await q("UPDATE campaigns SET status = 'running' WHERE id = $1", [c4]);
+  const t4 = await campaignTick(NOON_IST);
+  check("weekly limit survives deleted campaigns", t4.sent === 0 && t4.skipped === 1, t4);
+
   console.log(fails.length ? "RESULT: FAIL" : "RESULT: PASS");
   process.exit(fails.length ? 1 : 0);
 }

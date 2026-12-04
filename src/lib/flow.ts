@@ -11,6 +11,7 @@ export type FlowState = {
   area?: string;
   date?: string; // YYYY-MM-DD (IST)
   slot?: string;
+  rv?: number; // id of the visit being moved ("समय बदलें")
 } | null;
 
 export type Inbound = { text: string; replyId: string };
@@ -19,11 +20,47 @@ export type Effect =
   | { type: "book_visit"; area: string; date: string; slot: string }
   | { type: "set_stage"; stage: string }
   | { type: "needs_human" }
-  | { type: "pause_bot"; days: number }
+  | { type: "pause_bot"; hours: number }
+  | { type: "reschedule_visit"; visitId: number; area: string; date: string; slot: string }
+  | { type: "assign_owner" }
   | { type: "opt_out" }
   | { type: "opt_in" };
 
 export type FlowResult = { state: FlowState; replies: Outbound[]; effects: Effect[]; handled: boolean };
+
+// What the bot knows about the customer beyond the chat state.
+export type ActiveVisit = { id: number; area: string; date: string; slot: string; reschedules: number };
+export type FlowCtx = { activeVisit?: ActiveVisit | null };
+
+// The kind of request, used by the per-button limits (src/lib/limits.ts).
+export type Action =
+  | "stop" | "start" | "visit_start" | "booking_reminder" | "reschedule" | "callback"
+  | "info_menu" | "info:subsidy" | "info:loan" | "info:savings" | "not_now" | "step" | "free_text";
+
+const STOP_WORDS = ["stop", "unsubscribe", "बंद", "बंद करो", "बंद करें"];
+type Entry = "stop" | "start" | "visit" | "reschedule" | "callback" | "info_menu" | "info:subsidy" | "info:loan" | "info:savings" | "not_now";
+
+function entryOf(cfg: FlowConfig, input: Inbound): Entry | null {
+  const id = input.replyId;
+  const t = norm(input.text);
+  if (STOP_WORDS.includes(t)) return "stop";
+  if (t === "start") return "start";
+  if (id === "visit:reschedule") return "reschedule";
+  if (id === "visit:start" || (!id.includes(":") && matches(cfg.entry.visit, input))) return "visit";
+  if (id === "callback" || matches(cfg.entry.callback, input)) return "callback";
+  if (id === "info:menu" || matches(cfg.entry.info, input)) return "info_menu";
+  if (id === "info:subsidy" || id === "info:loan" || id === "info:savings") return id;
+  if (matches(cfg.entry.notNow, input)) return "not_now";
+  return null;
+}
+
+export function classify(cfg: FlowConfig, state: FlowState, input: Inbound, ctx: FlowCtx = {}, now: Date = new Date()): Action {
+  const e = entryOf(cfg, input);
+  if (e === "visit") return ctx.activeVisit ? "booking_reminder" : "visit_start";
+  if (e === "reschedule") return ctx.activeVisit ? "reschedule" : "visit_start";
+  if (e) return e;
+  return runFlow(cfg, state, input, now, ctx).handled ? "step" : "free_text";
+}
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
 const WEEKDAYS = ["रविवार", "सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार"];
@@ -95,6 +132,13 @@ function askConfirm(cfg: FlowConfig, s: NonNullable<FlowState>, now: Date): Outb
     ],
   };
 }
+function existingBooking(cfg: FlowConfig, v: ActiveVisit, now: Date): Outbound {
+  return {
+    kind: "buttons",
+    text: fill(cfg.text.existingBooking, { area: v.area, date: dateLabel(v.date, now), slot: v.slot }),
+    buttons: [{ id: "visit:reschedule", title: "समय बदलें" }],
+  };
+}
 function infoMenu(cfg: FlowConfig): Outbound {
   return {
     kind: "buttons",
@@ -118,66 +162,73 @@ function afterInfo(text: string): Outbound {
   };
 }
 
-export function runFlow(cfg: FlowConfig, state: FlowState, input: Inbound, now: Date = new Date()): FlowResult {
+export function runFlow(cfg: FlowConfig, state: FlowState, input: Inbound, now: Date = new Date(), ctx: FlowCtx = {}): FlowResult {
   const id = input.replyId;
-  const t = norm(input.text);
   const done = (state: FlowState, replies: Outbound[], effects: Effect[] = []): FlowResult => ({ state, replies, effects, handled: true });
+  // While a booking is being moved, every step carries the visit id along.
+  const keep = (s: NonNullable<FlowState>): FlowState => (state?.rv ? { ...s, rv: state.rv } : s);
+  const active = ctx.activeVisit ?? null;
 
   // Opt-out / opt-in always work, in any step.
-  if (["stop", "unsubscribe", "बंद", "बंद करो", "बंद करें"].includes(t)) {
-    return done(null, [{ kind: "text", text: cfg.text.optOut }], [{ type: "opt_out" }]);
-  }
-  if (t === "start") return done(null, [infoMenu(cfg)], [{ type: "opt_in" }]);
+  const entry = entryOf(cfg, input);
+  if (entry === "stop") return done(null, [{ kind: "text", text: cfg.text.optOut }], [{ type: "opt_out" }]);
+  if (entry === "start") return done(null, [infoMenu(cfg)], [{ type: "opt_in" }]);
 
-  // Entry points (template buttons or follow-up buttons).
-  if (id === "visit:start" || (!id.includes(":") && matches(cfg.entry.visit, input))) {
+  // Entry points (template buttons or follow-up buttons). One active booking
+  // per customer: asking again shows the booking with a "change time" button.
+  if (entry === "visit" || (entry === "reschedule" && !active)) {
+    if (active) return done(null, [existingBooking(cfg, active, now)]);
     return done({ step: "area" }, [askArea(cfg)], [{ type: "set_stage", stage: "Interested" }]);
   }
-  if (id === "callback" || matches(cfg.entry.callback, input)) {
+  if (entry === "reschedule" && active) return done({ step: "area", rv: active.id }, [askArea(cfg)]);
+  if (entry === "callback") {
     return done(null, [{ kind: "text", text: cfg.text.callback }], [{ type: "set_stage", stage: "Hot" }, { type: "needs_human" }]);
   }
-  if (id === "info:menu" || matches(cfg.entry.info, input)) return done(null, [infoMenu(cfg)]);
-  if (id === "info:subsidy") return done(null, [afterInfo(cfg.text.infoSubsidy)]);
-  if (id === "info:loan") return done(null, [afterInfo(cfg.text.infoLoan)]);
-  if (id === "info:savings") return done(null, [afterInfo(cfg.text.infoSavings)]);
-  if (matches(cfg.entry.notNow, input)) {
-    return done(null, [{ kind: "text", text: cfg.text.notNow }], [{ type: "set_stage", stage: "Not now" }, { type: "pause_bot", days: cfg.notNowPauseDays }]);
+  if (entry === "info_menu") return done(null, [infoMenu(cfg)]);
+  if (entry === "info:subsidy") return done(null, [afterInfo(cfg.text.infoSubsidy)]);
+  if (entry === "info:loan") return done(null, [afterInfo(cfg.text.infoLoan)]);
+  if (entry === "info:savings") return done(null, [afterInfo(cfg.text.infoSavings)]);
+  if (entry === "not_now") {
+    return done(null, [{ kind: "text", text: cfg.text.notNow }], [{ type: "set_stage", stage: "Not now" }, { type: "pause_bot", hours: cfg.notNowPauseDays * 24 }]);
   }
 
   // Booking steps. A selection is accepted whenever its id arrives, so an
   // older list tapped again still works.
   if (id.startsWith("area:")) {
-    if (id === "area:other") return done({ step: "area_text" }, [{ kind: "text", text: cfg.text.askAreaText }]);
+    if (id === "area:other") return done(keep({ step: "area_text" }), [{ kind: "text", text: cfg.text.askAreaText }]);
     const area = cfg.areas[Number(id.slice(5))];
-    if (area) return done({ step: "date", area }, [askDate(cfg, now)]);
+    if (area) return done(keep({ step: "date", area }), [askDate(cfg, now)]);
   }
   if (state?.step === "area_text" && !id && input.text.trim()) {
-    return done({ step: "date", area: input.text.trim().slice(0, 80) }, [askDate(cfg, now)]);
+    return done(keep({ step: "date", area: input.text.trim().slice(0, 80) }), [askDate(cfg, now)]);
   }
   if (id.startsWith("date:") && state?.area) {
     const date = id.slice(5);
-    if (dateOptions(cfg, now).includes(date)) return done({ step: "slot", area: state.area, date }, [askSlot(cfg)]);
-    return done({ step: "date", area: state.area }, [askDate(cfg, now)]);
+    if (dateOptions(cfg, now).includes(date)) return done(keep({ step: "slot", area: state.area, date }), [askSlot(cfg)]);
+    return done(keep({ step: "date", area: state.area }), [askDate(cfg, now)]);
   }
   if (id.startsWith("slot:") && state?.area && state.date) {
     const slot = cfg.slots[Number(id.slice(5))];
     if (slot) {
-      const next = { step: "confirm" as const, area: state.area, date: state.date, slot };
+      const next = keep({ step: "confirm", area: state.area, date: state.date, slot }) as NonNullable<FlowState>;
       return done(next, [askConfirm(cfg, next, now)]);
     }
   }
-  if (id === "confirm:change") return done({ step: "area" }, [askArea(cfg)]);
+  if (id === "confirm:change") return done(keep({ step: "area" }), [askArea(cfg)]);
   if (id === "confirm:yes" && state?.step === "confirm" && state.area && state.date && state.slot) {
+    const booked: Outbound = { kind: "text", text: fill(cfg.text.booked, { area: state.area, date: dateLabel(state.date, now), slot: state.slot }) };
+    if (state.rv) return done(null, [booked], [{ type: "reschedule_visit", visitId: state.rv, area: state.area, date: state.date, slot: state.slot }]);
+    if (active) return done(null, [existingBooking(cfg, active, now)]);
     return done(
       null,
-      [{ kind: "text", text: fill(cfg.text.booked, { area: state.area, date: dateLabel(state.date, now), slot: state.slot }) }],
+      [booked],
       [{ type: "book_visit", area: state.area, date: state.date, slot: state.slot }, { type: "set_stage", stage: "Visit booked" }],
     );
   }
 
   // A button from an expired step: restart politely instead of going silent.
   if (id.startsWith("date:") || id.startsWith("slot:") || id.startsWith("confirm:")) {
-    return done({ step: "area" }, [askArea(cfg)]);
+    return done(keep({ step: "area" }), [askArea(cfg)]);
   }
 
   // Anything else is a real question: hand over to a person.

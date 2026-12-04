@@ -13,6 +13,8 @@ export default function Dashboard() {
     ["Total leads", s.leads, "/leads", `${s.opted_in ?? 0} opt-in`],
     ["Bheje (7 din)", s.sent_7d, "/campaigns", "Sab outgoing message"],
     ["Aaye (7 din)", s.received_7d, "/inbox", "Customer ke message"],
+    ["Aaj ke auto messages", s.auto_today, "/flow", "Bot ne bheje (har ek ka charge)"],
+    ["Is hafte ke auto messages", s.auto_week, "/flow", `Somvar se. Limit ne ${s.limited_week ?? 0} roke`],
   ];
   const max = Math.max(1, ...(data?.stages ?? []).map((x) => x.n));
   return (

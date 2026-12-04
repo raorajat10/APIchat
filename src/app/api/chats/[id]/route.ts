@@ -13,9 +13,14 @@ export const GET = route<{ id: string }>(async ({ params }) => {
     "SELECT id, direction, type, body, payload, status, error, sent_by, created_at FROM (SELECT * FROM messages WHERE contact_id = $1 ORDER BY id DESC LIMIT 300) m ORDER BY id",
     [id],
   );
-  const visits = await q("SELECT id, area, visit_date::text AS visit_date, slot, status FROM visits WHERE contact_id = $1 ORDER BY id DESC", [id]);
+  const visits = await q("SELECT id, area, visit_date::text AS visit_date, slot, status, reschedules FROM visits WHERE contact_id = $1 ORDER BY id DESC", [id]);
+  // Times the bot stayed silent because of a limit, shown inside the chat.
+  const notes = await q(
+    "SELECT id, data->>'label' AS label, data->>'button' AS button, created_at FROM events WHERE contact_id = $1 AND type = 'bot_limited' ORDER BY id DESC LIMIT 100",
+    [id],
+  );
   await q("UPDATE contacts SET unread_count = 0 WHERE id = $1 AND unread_count > 0", [id]);
-  return { contact, messages, visits, window_open: windowOpen(contact as { last_inbound_at: string | null }), now: Date.now() };
+  return { contact, messages, visits, notes, window_open: windowOpen(contact as { last_inbound_at: string | null }), now: Date.now() };
 });
 
 export const PATCH = route<{ id: string }>(async ({ params, body, user }) => {

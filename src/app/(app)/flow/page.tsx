@@ -2,13 +2,23 @@
 import { useState } from "react";
 import { Button, Card, Field, Page, api, inputCls, useLoad } from "@/components/ui";
 
-type Flow = { enabled: boolean; areas: string[]; slots: string[]; daysAhead: number; closedWeekdays: number[]; visitOwnerUserId: number | null; text: Record<string, string> };
+type Flow = { enabled: boolean; areas: string[]; slots: string[]; daysAhead: number; closedWeekdays: number[]; visitOwnerUserId: number | null; limits: Record<string, number>; text: Record<string, string> };
+// Per-contact limits on the bot's own messages. Team replies are never counted.
+const LIMITS: [string, string][] = [
+  ["infoMenuPer7d", "'और जानकारी' menu (7 din mein)"], ["infoTopicPer7d", "Har jaankari: subsidy / loan / bachat (7 din mein)"],
+  ["visitStartsPer7d", "Booking shuru karna (7 din mein)"], ["bookingReminderPer7d", "'Booking pehle se hai' message (7 din mein)"],
+  ["reschedulesPerBooking", "Ek booking ka samay badalna (kitni baar)"], ["callbackPer24h", "'Call karein' ka jawab (24 ghante mein)"],
+  ["handoverPer24h", "Likhe sawal par jawab (24 ghante mein)"], ["doubleTapSeconds", "Double tap: itne second mein same button ignore"],
+  ["autoPer24h", "Kul auto messages (24 ghante mein)"], ["autoPer7d", "Kul auto messages (7 din mein)"], ["capPauseHours", "Kul limit ke baad bot ruke (ghante)"],
+];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const TEXTS: [string, string][] = [
   ["askArea", "Area poochne ka message"], ["askDate", "Din poochne ka message"], ["askSlot", "Samay poochne ka message"],
   ["confirm", "Confirm message ({area} {date} {slot})"], ["booked", "Booking ho jaane ka message"], ["callback", "'Call karein' ka jawab"],
   ["notNow", "'Abhi nahi' ka jawab"], ["handover", "Sawal aane par (team ko handover)"],
   ["infoSubsidy", "Jaankari: subsidy"], ["infoLoan", "Jaankari: loan / EMI"], ["infoSavings", "Jaankari: bachat"],
+  ["infoLimit", "'और जानकारी' limit poori hone par (aakhri message)"], ["existingBooking", "Booking pehle se hai ({area} {date} {slot}), 'समय बदलें' button ke saath"],
+  ["rescheduleHandover", "Samay badalne ki limit poori hone par"], ["capHandover", "Kul auto-message limit poori hone par"],
 ];
 
 export default function FlowPage() {
@@ -47,6 +57,15 @@ function Editor({ initial }: { initial: Flow }) {
         <Card className="space-y-3 p-4">
           <h2 className="text-sm font-semibold">Bot ke messages</h2>
           {TEXTS.map(([k, label]) => (<Field key={k} label={label}><textarea className={inputCls + " h-20"} value={f.text[k] ?? ""} onChange={(e) => setF({ ...f, text: { ...f.text, [k]: e.target.value } })} /></Field>))}
+        </Card>
+        <Card className="space-y-3 p-4 lg:col-span-2">
+          <h2 className="text-sm font-semibold">Bot ki limits (har customer ke liye)</h2>
+          <p className="text-xs text-mute">Bot ka har message paid hai. Limit poori hone par bot chup rehta hai aur Inbox mein note dikhta hai. Team ke reply kabhi nahi gine jaate. Kul limit ka aakhri message team ko handover ke liye rakha jaata hai.</p>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {LIMITS.map(([k, label]) => (
+              <Field key={k} label={label}><input type="number" min={0} className={inputCls} value={f.limits?.[k] ?? ""} onChange={(e) => setF({ ...f, limits: { ...f.limits, [k]: Number(e.target.value) } })} /></Field>
+            ))}
+          </div>
         </Card>
         <Canned />
       </div>

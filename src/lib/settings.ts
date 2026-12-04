@@ -8,6 +8,7 @@ export type FlowConfig = {
   closedWeekdays: number[]; // 0 = Sunday
   visitOwnerUserId: number | null;
   notNowPauseDays: number;
+  limits: BotLimits;
   entry: { visit: string[]; info: string[]; callback: string[]; notNow: string[] };
   text: {
     askArea: string;
@@ -20,11 +21,46 @@ export type FlowConfig = {
     notNow: string;
     handover: string;
     optOut: string;
+    infoLimit: string;
+    existingBooking: string;
+    rescheduleHandover: string;
+    capHandover: string;
     infoIntro: string;
     infoSubsidy: string;
     infoLoan: string;
     infoSavings: string;
   };
+};
+
+// Per-contact limits on the bot's own messages (agents' replies are never
+// counted). Every service message costs money, so the bot answers a repeated
+// button only so often. All windows are rolling.
+export type BotLimits = {
+  infoMenuPer7d: number; // "और जानकारी" menu
+  infoTopicPer7d: number; // each of subsidy / loan / savings
+  visitStartsPer7d: number; // booking flow started
+  bookingReminderPer7d: number; // "your visit is already booked" message
+  reschedulesPerBooking: number;
+  callbackPer24h: number;
+  handoverPer24h: number; // acknowledgement of a typed message
+  doubleTapSeconds: number; // same button again within this time is ignored
+  autoPer24h: number; // all bot messages, last slot kept for the hand-over note
+  autoPer7d: number;
+  capPauseHours: number;
+};
+
+export const DEFAULT_LIMITS: BotLimits = {
+  infoMenuPer7d: 3,
+  infoTopicPer7d: 1,
+  visitStartsPer7d: 3,
+  bookingReminderPer7d: 1,
+  reschedulesPerBooking: 2,
+  callbackPer24h: 1,
+  handoverPer24h: 1,
+  doubleTapSeconds: 60,
+  autoPer24h: 12,
+  autoPer7d: 25,
+  capPauseHours: 24,
 };
 
 export const DEFAULT_FLOW: FlowConfig = {
@@ -35,6 +71,7 @@ export const DEFAULT_FLOW: FlowConfig = {
   closedWeekdays: [],
   visitOwnerUserId: null,
   notNowPauseDays: 30,
+  limits: DEFAULT_LIMITS,
   entry: {
     visit: ["साइट विज़िट बुक करें", "फ्री साइट विज़िट", "visit"],
     info: ["और जानकारी", "info"],
@@ -52,6 +89,10 @@ export const DEFAULT_FLOW: FlowConfig = {
     notNow: "ठीक है, कोई बात नहीं। जब भी सोलर के बारे में जानना हो, यहाँ मैसेज कर दीजिए। 🙏",
     handover: "धन्यवाद! आपका मैसेज हमारी टीम को मिल गया है, हम जल्द जवाब देंगे।",
     optOut: "आपको अब हमारी ओर से प्रमोशनल मैसेज नहीं आएँगे। दोबारा शुरू करने के लिए START लिखें।",
+    infoLimit: "हमारे इंजीनियर आपको कॉल करके पूरी जानकारी देंगे। 🙏",
+    existingBooking: "आपकी फ्री साइट विज़िट पहले से बुक है:\n📍 {area}\n📅 {date}, {slot}\n\nसमय बदलना हो तो नीचे बटन दबाएँ।",
+    rescheduleHandover: "हमारी टीम आपको कॉल करके विज़िट का नया समय तय करेगी। 🙏",
+    capHandover: "धन्यवाद! हमारी टीम जल्द आपसे खुद बात करेगी। 🙏",
     infoIntro: "आप किस बारे में जानना चाहेंगे?",
     infoSubsidy: "🏛️ PM सूर्य घर योजना में घर के सोलर पर ₹78,000 तक की सरकारी सब्सिडी मिलती है (3 kW या ज़्यादा पर)। सब्सिडी सीधे आपके बैंक खाते में आती है और पूरा पेपरवर्क हम करते हैं।",
     infoLoan: "🏦 सोलर के लिए बैंक लोन और आसान EMI उपलब्ध है। लोन की फाइल, DISCOM और इंस्टॉलेशन, सब काम हमारी टीम करती है।",
@@ -76,6 +117,7 @@ export async function getFlowConfig(): Promise<FlowConfig> {
   return {
     ...DEFAULT_FLOW,
     ...saved,
+    limits: { ...DEFAULT_LIMITS, ...(saved.limits ?? {}) },
     entry: { ...DEFAULT_FLOW.entry, ...(saved.entry ?? {}) },
     text: { ...DEFAULT_FLOW.text, ...(saved.text ?? {}) },
   };

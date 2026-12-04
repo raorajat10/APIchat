@@ -42,7 +42,9 @@ export async function campaignTick(now: Date = new Date()): Promise<{ sent: numb
                 THEN 'sent' ELSE 'pending' END
      WHERE r.status = 'sending' AND (r.claimed_at IS NULL OR r.claimed_at < now() - interval '10 minutes')`,
   );
-  const today = await one<{ n: number }>("SELECT count(*)::int AS n FROM campaign_recipients WHERE sent_at > now() - interval '24 hours'");
+  // Counted from the messages themselves (sent_by 'campaign: ...'), so deleting a
+  // campaign never resets the daily cap or a lead's weekly limit.
+  const today = await one<{ n: number }>("SELECT count(*)::int AS n FROM messages WHERE direction = 'out' AND sent_by LIKE 'campaign:%' AND created_at > now() - interval '24 hours'");
   let budget = Math.min(rules.perTick, rules.dailyCap - (today?.n ?? 0));
   const out = { sent: 0, failed: 0, skipped: 0 };
   if (budget <= 0) return { ...out, note: "daily cap reached" };
@@ -62,7 +64,7 @@ export async function campaignTick(now: Date = new Date()): Promise<{ sent: numb
     for (const r of batch) {
       const contact = await one<{ id: number; wa_id: string; name: string; profile_name: string; last_inbound_at: string | null; ok: boolean; recent: number }>(
         `SELECT c.id, c.wa_id, c.name, c.profile_name, c.last_inbound_at, (${ELIGIBLE}) AS ok,
-           (SELECT count(*)::int FROM messages m WHERE m.contact_id = c.id AND m.campaign_id IS NOT NULL AND m.status <> 'failed' AND m.created_at > now() - interval '7 days') AS recent
+           (SELECT count(*)::int FROM messages m WHERE m.contact_id = c.id AND m.direction = 'out' AND m.sent_by LIKE 'campaign:%' AND m.status <> 'failed' AND m.created_at > now() - interval '7 days') AS recent
          FROM contacts c WHERE c.id = $1`,
         [r.contact_id],
       );

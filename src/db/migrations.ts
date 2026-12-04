@@ -149,4 +149,23 @@ ALTER TABLE canned_replies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE schema_migrations ENABLE ROW LEVEL SECURITY;
 `,
   },
+  {
+    // bot_actions: what the bot answered, per contact, for the per-button limits.
+    // reschedules: how often the customer moved a booking.
+    id: 5,
+    sql: `
+CREATE TABLE bot_actions (
+  id SERIAL PRIMARY KEY,
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  action TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX bot_actions_contact_idx ON bot_actions (contact_id, action, created_at);
+ALTER TABLE bot_actions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE visits ADD COLUMN reschedules INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX messages_bot_idx ON messages (created_at) WHERE sent_by = 'bot';
+CREATE INDEX events_contact_type_idx ON events (contact_id, type, created_at);
+CREATE INDEX messages_campaign_sent_idx ON messages (contact_id, created_at) WHERE sent_by LIKE 'campaign:%';
+`,
+  },
 ];

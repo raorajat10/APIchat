@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 
-type Campaign = { id: number; name: string; template_name: string; status: string; created_at: string; total: number; sent: number; delivered: number; read: number; failed: number; skipped: number; replied: number };
+type Campaign = { id: number; name: string; template_name: string; header_image_url: string; body_params: string[]; status: string; created_at: string; total: number; sent: number; delivered: number; read: number; failed: number; skipped: number; replied: number };
 type Template = { name: string; language: string; status: string; category: string; body: string; bodyParams: number; headerFormat: string; buttons: string[] };
 const TONE: Record<string, string> = { running: "bg-emerald-100 text-emerald-700", draft: "bg-slate-100 text-slate-700", paused: "bg-amber-100 text-amber-800", done: "bg-blue-100 text-blue-700" };
 
@@ -10,10 +10,22 @@ export default function Campaigns() {
   const { data, reload } = useLoad<{ campaigns: Campaign[] }>("/api/campaigns", 8000);
   const [show, setShow] = useState(false);
   const [note, setNote] = useState("");
+  const [edit, setEdit] = useState<Campaign | null>(null);
   async function act(id: number, action: string) {
     if (action === "start" && !confirm("Campaign shuru karein? Message asli customers ko jayenge.")) return;
+    if (action === "cancel" && !confirm("Campaign cancel karein? Jo leads abhi baaki hain unhe message nahi jayega, aur yeh dobara shuru nahi hoga.")) return;
     try {
       await api(`/api/campaigns/${id}/start`, { body: { action } });
+      reload();
+    } catch (e) {
+      setNote(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function remove(c: Campaign) {
+    const sent = c.sent + c.failed > 0;
+    if (!confirm(`"${c.name}" delete karein?${sent ? " Iski report bhi hat jayegi. Bheje gaye message chats mein rahenge, aur hafte ki limit mein gine jaate rahenge." : ""}`)) return;
+    try {
+      await api(`/api/campaigns/${c.id}`, { method: "DELETE" });
       reload();
     } catch (e) {
       setNote(e instanceof Error ? e.message : String(e));
@@ -38,7 +50,9 @@ export default function Campaigns() {
               <Badge tone={TONE[c.status]}>{c.status}</Badge>
               {["draft", "paused"].includes(c.status) ? <Button onClick={() => act(c.id, "start")}>Start</Button> : null}
               {c.status === "running" ? <Button kind="ghost" onClick={() => act(c.id, "pause")}>Pause</Button> : null}
+              {["draft", "paused"].includes(c.status) ? <Button kind="ghost" onClick={() => setEdit(c)}>Edit</Button> : null}
               {["draft", "paused", "running"].includes(c.status) ? <Button kind="danger" onClick={() => act(c.id, "cancel")}>Cancel</Button> : null}
+              {c.status !== "running" ? <Button kind="danger" onClick={() => remove(c)}>Delete</Button> : null}
             </div>
             <div className="mt-3 grid grid-cols-3 gap-2 text-center sm:grid-cols-7">
               {([["Total", c.total], ["Sent", c.sent], ["Delivered", c.delivered], ["Read", c.read], ["Replied", c.replied], ["Failed", c.failed], ["Skipped", c.skipped]] as [string, number][]).map(([k, v]) => (
@@ -50,6 +64,7 @@ export default function Campaigns() {
         {data && !data.campaigns.length ? <Card className="p-8 text-center text-sm text-mute">Abhi koi campaign nahi hai.</Card> : null}
       </div>
       {show ? <NewCampaign onClose={() => setShow(false)} onDone={reload} /> : null}
+      {edit ? <EditCampaign c={edit} onClose={() => setEdit(null)} onDone={() => { setEdit(null); reload(); }} /> : null}
     </Page>
   );
 }
@@ -71,8 +86,11 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
   const [eligible, setEligible] = useState<number | null>(null);
   const [msg, setMsg] = useState("");
   useEffect(() => {
-    api<{ eligible: number }>(`/api/campaigns?preview=1&stages=${encodeURIComponent(stages.join(","))}`).then((r) => setEligible(r.eligible)).catch(() => setEligible(null));
-  }, [stages]);
+    const t = setTimeout(() => {
+      api<{ eligible: number }>(`/api/campaigns?preview=1&stages=${encodeURIComponent(stages.join(","))}&area=${encodeURIComponent(f.area.trim())}`).then((r) => setEligible(r.eligible)).catch(() => setEligible(null));
+    }, 300);
+    return () => clearTimeout(t);
+  }, [stages, f.area]);
   async function save() {
     try {
       if (chosen?.headerFormat === "IMAGE" && !f.header_image_url) throw new Error("Is template mein header image hai: image ka https:// link bharein.");
@@ -125,8 +143,40 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
             ))}
           </div>
         </Field>
-        <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Eligible leads (opt-in, pause nahi): <b>{eligible ?? "…"}</b></p>
+        <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Eligible leads (opt-in, pause nahi{f.area.trim() ? `, area: ${f.area.trim()}` : ""}): <b>{eligible ?? "…"}</b></p>
         <div className="flex items-center gap-3"><Button onClick={save}>Campaign banayein</Button><span className="text-sm text-mute">{msg}</span></div>
+      </div>
+    </Modal>
+  );
+}
+
+// Name, header image and template variables of a draft / paused campaign.
+// The leads were fixed when it was created.
+function EditCampaign({ c, onClose, onDone }: { c: Campaign; onClose: () => void; onDone: () => void }) {
+  const [name, setName] = useState(c.name);
+  const [image, setImage] = useState(c.header_image_url ?? "");
+  const [params, setParams] = useState<string[]>(c.body_params ?? []);
+  const [msg, setMsg] = useState("");
+  async function save() {
+    try {
+      await api(`/api/campaigns/${c.id}`, { method: "PATCH", body: { name, header_image_url: image, body_params: params } });
+      onDone();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return (
+    <Modal title="Campaign badlein" onClose={onClose}>
+      <div className="space-y-3">
+        <p className="text-xs text-mute">Template: {c.template_name}. Leads wahi rahenge jo campaign banate waqt jude the.</p>
+        <Field label="Campaign ka naam"><input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} /></Field>
+        <Field label="Header image ka link" hint="https:// wala public link."><input className={inputCls} value={image} onChange={(e) => setImage(e.target.value)} /></Field>
+        {params.map((p, i) => (
+          <Field key={i} label={`Variable {{${i + 1}}}`} hint={i === 0 ? "{name} = customer ka pehla naam" : undefined}>
+            <input className={inputCls} value={p} onChange={(e) => setParams(params.map((x, j) => (j === i ? e.target.value : x)))} />
+          </Field>
+        ))}
+        <div className="flex items-center gap-3"><Button onClick={save}>Save</Button><span className="text-sm text-accent">{msg}</span></div>
       </div>
     </Modal>
   );
