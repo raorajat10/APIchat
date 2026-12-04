@@ -3,7 +3,8 @@ import { currentUser } from "@/lib/auth";
 
 const QUERIES: Record<string, string> = {
   leads: `SELECT c.name AS "Name", '+' || c.wa_id AS "Mobile", c.area AS "Area", c.segment AS "Segment", c.stage AS "Stage",
-            CASE WHEN c.opt_in THEN 'Yes' ELSE 'No' END AS "Opt-in", c.source AS "Source", COALESCE(u.name, '') AS "Assigned to",
+            CASE WHEN c.opt_in THEN 'Yes' ELSE 'No' END AS "Opt-in",
+            CASE WHEN c.brochure_sent_at IS NULL THEN 'No' ELSE 'Yes ' || to_char(c.brochure_sent_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY') END AS "Brochure", c.source AS "Source", COALESCE(u.name, '') AS "Assigned to",
             to_char(c.last_message_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH24:MI') AS "Last message", c.notes AS "Notes",
             to_char(c.created_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY') AS "Added on"
           FROM contacts c LEFT JOIN users u ON u.id = c.assigned_to ORDER BY c.id`,

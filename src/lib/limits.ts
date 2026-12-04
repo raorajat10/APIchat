@@ -24,7 +24,7 @@ export const REASONS: Record<string, string> = {
   double_tap: "Same button turant dobara dabaya",
   cap_24h: "24 ghante ki auto-message limit poori",
   cap_7d: "7 din ki auto-message limit poori",
-  info_menu: "'और जानकारी' 7 din ki limit poori",
+  brochure_reminder: "Brochure aur uski yaad pehle bheji ja chuki",
   info_topic: "Yeh jaankari 7 din mein pehle bheji ja chuki",
   visit_starts: "Booking 7 din mein limit se zyada baar shuru ki",
   booking_reminder: "Booking ki yaad 7 din mein pehle bheji ja chuki",
@@ -70,7 +70,7 @@ async function isDoubleTap(contactId: number, msg: WaMessage, seconds: number): 
 export async function botGuard(cfg: FlowConfig, contact: Contact, input: { text: string; replyId: string }, msg: WaMessage, now: Date = new Date()): Promise<Guard> {
   const L = cfg.limits;
   const active = await one<ActiveVisit>(ACTIVE_VISIT, [contact.id]);
-  const ctx: FlowCtx = { activeVisit: active };
+  const ctx: FlowCtx = { activeVisit: active, brochureSent: !!contact.brochure_sent_at };
   const action = classify(cfg, (contact.flow_state as FlowState) ?? null, input, ctx, now);
   const run = (): Guard => ({ kind: "run", action, ctx });
   const skip = (reason: string): Guard => ({ kind: "skip", action, reason, ctx });
@@ -100,11 +100,9 @@ export async function botGuard(cfg: FlowConfig, contact: Contact, input: { text:
       if ((await used(contact.id, ["handover"], 24)) >= L.handoverPer24h) return skip("handover");
       return reply("handover", "", cfg.text.handover, [{ type: "needs_human" }]);
     }
-    case "info_menu": {
-      if ((await used(contact.id, ["info_menu"], 24 * 7)) < L.infoMenuPer7d) return run();
-      if (await used(contact.id, ["info_final"], 24 * 7)) return skip("info_menu");
-      return reply("info_final", "info_menu", cfg.text.infoLimit, [{ type: "set_stage", stage: "Hot" }, { type: "needs_human" }]);
-    }
+    // "और जानकारी": the brochure once, then one reminder ever, then silence.
+    case "brochure_reminder":
+      return (await used(contact.id, ["brochure_reminder"], 24 * 365 * 10)) ? skip("brochure_reminder") : run();
     case "info:subsidy":
     case "info:loan":
     case "info:savings":
@@ -128,4 +126,4 @@ export async function botGuard(cfg: FlowConfig, contact: Contact, input: { text:
 }
 
 // Actions worth counting; booking steps, STOP and START are not limited.
-export const COUNTED: Action[] = ["visit_start", "booking_reminder", "reschedule", "callback", "info_menu", "info:subsidy", "info:loan", "info:savings", "not_now"];
+export const COUNTED: Action[] = ["visit_start", "booking_reminder", "reschedule", "callback", "brochure", "brochure_reminder", "info:subsidy", "info:loan", "info:savings", "not_now"];

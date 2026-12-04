@@ -4,7 +4,7 @@ import { Badge, Button, api, inputCls, phone, useLoad, when } from "@/components
 
 type Chat = { id: number; wa_id: string; name: string; profile_name: string; stage: string; starred: boolean; needs_human: boolean; chat_status: string; unread_count: number; last_message_text: string; last_message_dir: string; last_message_at: string; last_inbound_at: string | null; assigned_name: string | null; snoozed?: boolean };
 type Msg = { id: number; direction: string; type: string; body: string; payload: { kind?: string; text?: string; buttons?: { id: string; title: string }[]; rows?: { id: string; title: string }[] } | null; status: string; error: string; sent_by: string; created_at: string };
-type Note = { id: number; label: string; button: string; created_at: string };
+type Note = { id: number; type?: string; label: string; button: string; created_at: string };
 type Detail = { contact: Chat & { area: string; notes: string; opt_in: boolean; assigned_to: number | null; source: string; snoozed_until: string | null }; messages: Msg[]; notes: Note[]; visits: { id: number; area: string; visit_date: string; slot: string; status: string; reschedules?: number }[]; window_open: boolean; now: number };
 type Me = { team: { id: number; name: string }[]; stages: string[]; dryRun: boolean };
 
@@ -149,7 +149,7 @@ export default function Inbox() {
                   </div>
                   {notes.map((n) => (
                     <div key={"n" + n.id} className="my-1.5 text-center text-[11px] text-mute">
-                      <span className="rounded-full bg-white/70 px-2.5 py-0.5">🤖 Bot ne jawab nahi diya: {n.label} · {when(n.created_at)}</span>
+                      <span className="rounded-full bg-white/70 px-2.5 py-0.5">{n.type === "brochure_sent" ? "📘 " + n.label : "🤖 Bot ne jawab nahi diya: " + n.label} · {when(n.created_at)}</span>
                     </div>
                   ))}
                   </div>

@@ -1,9 +1,9 @@
 import { ApiError, route } from "@/lib/api";
-import { BotLimits, DEFAULT_FLOW, FlowConfig, getFlowConfig, setSetting } from "@/lib/settings";
+import { BotLimits, DEFAULT_FLOW, FlowConfig, getFlowConfig, getSetting, setSetting } from "@/lib/settings";
 
 // Allowed range for every limit; out-of-range values are clamped.
 const LIMIT_RANGE: Record<keyof BotLimits, [number, number]> = {
-  infoMenuPer7d: [0, 20], infoTopicPer7d: [0, 10], visitStartsPer7d: [1, 20], bookingReminderPer7d: [0, 10],
+  infoTopicPer7d: [0, 10], visitStartsPer7d: [1, 20], bookingReminderPer7d: [0, 10],
   reschedulesPerBooking: [0, 10], callbackPer24h: [0, 10], handoverPer24h: [0, 10], doubleTapSeconds: [0, 600],
   autoPer24h: [2, 100], autoPer7d: [2, 300], capPauseHours: [1, 168],
 };
@@ -32,6 +32,14 @@ export const PUT = route(async ({ body }) => {
       if (Number.isFinite(v)) limits[k] = Math.min(LIMIT_RANGE[k][1], Math.max(LIMIT_RANGE[k][0], Math.round(v)));
     }
   }
+  // Brochure link: empty means the PDF in this app (public/sarvatra-brochure-hindi.pdf).
+  const saved = await getSetting<Partial<FlowConfig>>("flow", {});
+  let brochureUrl = saved.brochureUrl ?? "";
+  if (typeof body.brochureUrl === "string") {
+    brochureUrl = body.brochureUrl.trim();
+    if (brochureUrl && !/^https:\/\/\S+$/.test(brochureUrl)) throw new ApiError(400, "Brochure ka link https:// se shuru hona chahiye.");
+    if (brochureUrl === cur.brochureUrl && !saved.brochureUrl) brochureUrl = "";
+  }
   if (limits.autoPer7d < limits.autoPer24h) throw new ApiError(400, "7 din ki auto-message limit, 24 ghante wali se kam nahi ho sakti.");
   const next: FlowConfig = {
     ...cur,
@@ -41,9 +49,10 @@ export const PUT = route(async ({ body }) => {
     daysAhead: Math.min(10, Math.max(1, Number(body.daysAhead) || cur.daysAhead)),
     closedWeekdays: Array.isArray(body.closedWeekdays) ? (body.closedWeekdays as unknown[]).map(Number).filter((n) => n >= 0 && n <= 6) : cur.closedWeekdays,
     visitOwnerUserId: "visitOwnerUserId" in body ? (body.visitOwnerUserId ? Number(body.visitOwnerUserId) : null) : cur.visitOwnerUserId,
+    brochureUrl,
     limits,
     text,
   };
   await setSetting("flow", next);
-  return { flow: next };
+  return { flow: await getFlowConfig() };
 }, "manager");

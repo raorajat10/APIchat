@@ -24,18 +24,19 @@ export type Effect =
   | { type: "reschedule_visit"; visitId: number; area: string; date: string; slot: string }
   | { type: "assign_owner" }
   | { type: "opt_out" }
-  | { type: "opt_in" };
+  | { type: "opt_in" }
+  | { type: "brochure_sent" };
 
 export type FlowResult = { state: FlowState; replies: Outbound[]; effects: Effect[]; handled: boolean };
 
 // What the bot knows about the customer beyond the chat state.
 export type ActiveVisit = { id: number; area: string; date: string; slot: string; reschedules: number };
-export type FlowCtx = { activeVisit?: ActiveVisit | null };
+export type FlowCtx = { activeVisit?: ActiveVisit | null; brochureSent?: boolean };
 
 // The kind of request, used by the per-button limits (src/lib/limits.ts).
 export type Action =
   | "stop" | "start" | "visit_start" | "booking_reminder" | "reschedule" | "callback"
-  | "info_menu" | "info:subsidy" | "info:loan" | "info:savings" | "not_now" | "step" | "free_text";
+  | "brochure" | "brochure_reminder" | "info:subsidy" | "info:loan" | "info:savings" | "not_now" | "step" | "free_text";
 
 const STOP_WORDS = ["stop", "unsubscribe", "बंद", "बंद करो", "बंद करें"];
 type Entry = "stop" | "start" | "visit" | "reschedule" | "callback" | "info_menu" | "info:subsidy" | "info:loan" | "info:savings" | "not_now";
@@ -58,6 +59,7 @@ export function classify(cfg: FlowConfig, state: FlowState, input: Inbound, ctx:
   const e = entryOf(cfg, input);
   if (e === "visit") return ctx.activeVisit ? "booking_reminder" : "visit_start";
   if (e === "reschedule") return ctx.activeVisit ? "reschedule" : "visit_start";
+  if (e === "info_menu") return ctx.brochureSent ? "brochure_reminder" : "brochure";
   if (e) return e;
   return runFlow(cfg, state, input, now, ctx).handled ? "step" : "free_text";
 }
@@ -139,14 +141,25 @@ function existingBooking(cfg: FlowConfig, v: ActiveVisit, now: Date): Outbound {
     buttons: [{ id: "visit:reschedule", title: "समय बदलें" }],
   };
 }
-function infoMenu(cfg: FlowConfig): Outbound {
+// "और जानकारी": the brochure PDF with two buttons (no "और जानकारी" again).
+const BROCHURE_BUTTONS = [
+  { id: "visit:start", title: "साइट विज़िट बुक करें" },
+  { id: "callback", title: "कॉल करवाएँ" },
+];
+function brochure(cfg: FlowConfig): Outbound {
+  return { kind: "buttons", text: cfg.text.brochure, buttons: BROCHURE_BUTTONS, document: { link: cfg.brochureUrl, filename: cfg.brochureFilename } };
+}
+function brochureReminder(cfg: FlowConfig): Outbound {
+  return { kind: "buttons", text: cfg.text.brochureReminder, buttons: BROCHURE_BUTTONS };
+}
+function welcomeBack(cfg: FlowConfig): Outbound {
   return {
     kind: "buttons",
-    text: cfg.text.infoIntro,
+    text: cfg.text.optIn,
     buttons: [
-      { id: "info:subsidy", title: "सब्सिडी" },
-      { id: "info:loan", title: "लोन / EMI" },
-      { id: "info:savings", title: "कितनी बचत" },
+      { id: "visit:start", title: "साइट विज़िट बुक करें" },
+      { id: "info:menu", title: "और जानकारी" },
+      { id: "callback", title: "कॉल करवाएँ" },
     ],
   };
 }
@@ -163,6 +176,18 @@ function afterInfo(text: string): Outbound {
 }
 
 export function runFlow(cfg: FlowConfig, state: FlowState, input: Inbound, now: Date = new Date(), ctx: FlowCtx = {}): FlowResult {
+  const r = step(cfg, state, input, now, ctx);
+  if (!ctx.brochureSent) return r;
+  // Once the brochure has gone out, no bot message offers "और जानकारी" again.
+  const replies = r.replies.map((m): Outbound => {
+    if (m.kind !== "buttons" || !m.buttons.some((b) => b.id === "info:menu")) return m;
+    const buttons = m.buttons.filter((b) => b.id !== "info:menu");
+    return buttons.length ? { ...m, buttons } : { kind: "text", text: m.text };
+  });
+  return { ...r, replies };
+}
+
+function step(cfg: FlowConfig, state: FlowState, input: Inbound, now: Date, ctx: FlowCtx): FlowResult {
   const id = input.replyId;
   const done = (state: FlowState, replies: Outbound[], effects: Effect[] = []): FlowResult => ({ state, replies, effects, handled: true });
   // While a booking is being moved, every step carries the visit id along.
@@ -172,7 +197,7 @@ export function runFlow(cfg: FlowConfig, state: FlowState, input: Inbound, now: 
   // Opt-out / opt-in always work, in any step.
   const entry = entryOf(cfg, input);
   if (entry === "stop") return done(null, [{ kind: "text", text: cfg.text.optOut }], [{ type: "opt_out" }]);
-  if (entry === "start") return done(null, [infoMenu(cfg)], [{ type: "opt_in" }]);
+  if (entry === "start") return done(null, [welcomeBack(cfg)], [{ type: "opt_in" }]);
 
   // Entry points (template buttons or follow-up buttons). One active booking
   // per customer: asking again shows the booking with a "change time" button.
@@ -184,7 +209,10 @@ export function runFlow(cfg: FlowConfig, state: FlowState, input: Inbound, now: 
   if (entry === "callback") {
     return done(null, [{ kind: "text", text: cfg.text.callback }], [{ type: "set_stage", stage: "Hot" }, { type: "needs_human" }]);
   }
-  if (entry === "info_menu") return done(null, [infoMenu(cfg)]);
+  if (entry === "info_menu") {
+    if (ctx.brochureSent) return done(null, [brochureReminder(cfg)]);
+    return done(null, [brochure(cfg)], [{ type: "brochure_sent" }]);
+  }
   if (entry === "info:subsidy") return done(null, [afterInfo(cfg.text.infoSubsidy)]);
   if (entry === "info:loan") return done(null, [afterInfo(cfg.text.infoLoan)]);
   if (entry === "info:savings") return done(null, [afterInfo(cfg.text.infoSavings)]);

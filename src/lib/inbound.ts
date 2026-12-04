@@ -123,8 +123,11 @@ async function handleMessage(m: WaMessage, profileName: string, later: Task[]): 
   const result = runFlow(cfg, (contact.flow_state as FlowState) ?? null, input, new Date(), g.ctx);
   await q("UPDATE contacts SET flow_state = $2::jsonb WHERE id = $1", [contact.id, JSON.stringify(result.state)]);
   if (COUNTED.includes(g.action)) await q("INSERT INTO bot_actions (contact_id, action) VALUES ($1, $2)", [contact.id, g.action]);
-  for (const e of result.effects) await applyEffect(contact, e, later);
-  for (const r of result.replies) await sendToContact(contact, r);
+  // The brochure counts as sent only when WhatsApp accepted it.
+  for (const e of result.effects) if (e.type !== "brochure_sent") await applyEffect(contact, e, later);
+  let allSent = true;
+  for (const r of result.replies) if (!(await sendToContact(contact, r)).ok) allSent = false;
+  if (allSent) for (const e of result.effects) if (e.type === "brochure_sent") await applyEffect(contact, e, later);
   return true;
 }
 
@@ -157,6 +160,13 @@ async function applyEffect(contact: Contact, e: Effect, later: Task[]) {
     await q(
       `UPDATE contacts SET opt_in = TRUE, opt_in_at = now(), bot_paused_until = NULL,
          stage = CASE WHEN stage IN ('Opted out', 'New', 'Not now') THEN 'Interested' ELSE stage END
+       WHERE id = $1`,
+      [contact.id],
+    );
+  } else if (e.type === "brochure_sent") {
+    await q(
+      `UPDATE contacts SET brochure_sent_at = now(),
+         stage = CASE WHEN stage IN ('New', 'Qualified') THEN 'Interested' ELSE stage END
        WHERE id = $1`,
       [contact.id],
     );

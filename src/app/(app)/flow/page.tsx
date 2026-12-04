@@ -2,10 +2,10 @@
 import { useState } from "react";
 import { Button, Card, Field, Page, api, inputCls, useLoad } from "@/components/ui";
 
-type Flow = { enabled: boolean; areas: string[]; slots: string[]; daysAhead: number; closedWeekdays: number[]; visitOwnerUserId: number | null; limits: Record<string, number>; text: Record<string, string> };
+type Flow = { enabled: boolean; areas: string[]; slots: string[]; daysAhead: number; closedWeekdays: number[]; visitOwnerUserId: number | null; brochureUrl: string; limits: Record<string, number>; text: Record<string, string> };
 // Per-contact limits on the bot's own messages. Team replies are never counted.
 const LIMITS: [string, string][] = [
-  ["infoMenuPer7d", "'और जानकारी' menu (7 din mein)"], ["infoTopicPer7d", "Har jaankari: subsidy / loan / bachat (7 din mein)"],
+  ["infoTopicPer7d", "Purane buttons: subsidy / loan / bachat (7 din mein)"],
   ["visitStartsPer7d", "Booking shuru karna (7 din mein)"], ["bookingReminderPer7d", "'Booking pehle se hai' message (7 din mein)"],
   ["reschedulesPerBooking", "Ek booking ka samay badalna (kitni baar)"], ["callbackPer24h", "'Call karein' ka jawab (24 ghante mein)"],
   ["handoverPer24h", "Likhe sawal par jawab (24 ghante mein)"], ["doubleTapSeconds", "Double tap: itne second mein same button ignore"],
@@ -17,7 +17,8 @@ const TEXTS: [string, string][] = [
   ["confirm", "Confirm message ({area} {date} {slot})"], ["booked", "Booking ho jaane ka message"], ["callback", "'Call karein' ka jawab"],
   ["notNow", "'Abhi nahi' ka jawab"], ["handover", "Sawal aane par (team ko handover)"],
   ["infoSubsidy", "Jaankari: subsidy"], ["infoLoan", "Jaankari: loan / EMI"], ["infoSavings", "Jaankari: bachat"],
-  ["infoLimit", "'और जानकारी' limit poori hone par (aakhri message)"], ["existingBooking", "Booking pehle se hai ({area} {date} {slot}), 'समय बदलें' button ke saath"],
+  ["brochure", "'और जानकारी': brochure PDF ke saath message"], ["brochureReminder", "'और जानकारी' dobara: ek baar yaad (phir bot chup)"],
+  ["optIn", "START likhne par"], ["existingBooking", "Booking pehle se hai ({area} {date} {slot}), 'समय बदलें' button ke saath"],
   ["rescheduleHandover", "Samay badalne ki limit poori hone par"], ["capHandover", "Kul auto-message limit poori hone par"],
 ];
 
@@ -50,6 +51,9 @@ function Editor({ initial }: { initial: Flow }) {
             <Field label="Kitne din aage tak booking"><input type="number" min={1} max={10} className={inputCls} value={f.daysAhead} onChange={(e) => setF({ ...f, daysAhead: Number(e.target.value) })} /></Field>
             <Field label="Visit ka owner (TL)"><select className={inputCls} value={f.visitOwnerUserId ?? ""} onChange={(e) => setF({ ...f, visitOwnerUserId: e.target.value ? Number(e.target.value) : null })}><option value="">Koi nahi</option>{(me?.team ?? []).map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}</select></Field>
           </div>
+          <Field label="Brochure PDF ka link ('और जानकारी' par jaata hai)" hint="Khaali chhodein to app wala brochure (sarvatra-brochure-hindi.pdf) jaayega.">
+            <div className="flex gap-2"><input className={inputCls} value={f.brochureUrl} onChange={(e) => setF({ ...f, brochureUrl: e.target.value })} /><a href={f.brochureUrl} target="_blank" rel="noreferrer" className="shrink-0 self-center text-sm text-brand underline">Kholein</a></div>
+          </Field>
           <Field label="Chhutti ke din (in dino visit nahi)">
             <div className="flex flex-wrap gap-1.5">{DAYS.map((d, i) => (<button key={d} type="button" onClick={() => setF({ ...f, closedWeekdays: f.closedWeekdays.includes(i) ? f.closedWeekdays.filter((x) => x !== i) : [...f.closedWeekdays, i] })} className={`rounded-full border px-3 py-1 text-xs ${f.closedWeekdays.includes(i) ? "border-accent bg-red-50 font-medium text-accent" : "border-line text-mute"}`}>{d}</button>))}</div>
           </Field>

@@ -12,11 +12,23 @@ const istHour = (now = new Date()) => new Date(now.getTime() + 19800000).getUTCH
 export const ELIGIBLE = `c.opt_in AND c.stage NOT IN ('Opted out', 'Wrong number')
   AND (c.bot_paused_until IS NULL OR c.bot_paused_until < now())`;
 
-export async function addRecipients(campaignId: number, stages: string[], area: string): Promise<number> {
-  const params: unknown[] = [campaignId];
+// Optional campaign filters. "not_sent" / "sent": only leads that have not got
+// (or already got) the brochure PDF.
+export type Audience = { stages: string[]; area: string; brochure?: string };
+
+// Extra WHERE conditions for an audience; values are pushed onto params.
+export function audienceSql(params: unknown[], a: Audience): string {
   let extra = "";
-  if (stages.length) extra += ` AND c.stage = ANY($${params.push(stages)}::text[])`;
-  if (area) extra += ` AND lower(c.area) = lower($${params.push(area)})`;
+  if (a.stages.length) extra += ` AND c.stage = ANY($${params.push(a.stages)}::text[])`;
+  if (a.area) extra += ` AND lower(c.area) = lower($${params.push(a.area)})`;
+  if (a.brochure === "not_sent") extra += " AND c.brochure_sent_at IS NULL";
+  if (a.brochure === "sent") extra += " AND c.brochure_sent_at IS NOT NULL";
+  return extra;
+}
+
+export async function addRecipients(campaignId: number, stages: string[], area: string, brochure = ""): Promise<number> {
+  const params: unknown[] = [campaignId];
+  const extra = audienceSql(params, { stages, area, brochure });
   const rows = await q(
     `INSERT INTO campaign_recipients (campaign_id, contact_id)
      SELECT $1, c.id FROM contacts c WHERE ${ELIGIBLE} ${extra} ON CONFLICT DO NOTHING RETURNING id`,

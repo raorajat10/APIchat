@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, phone, useLoad, when } from "@/components/ui";
 
-type Lead = { id: number; wa_id: string; name: string; profile_name: string; area: string; source: string; stage: string; opt_in: boolean; last_message_at: string | null; assigned_name: string | null };
+type Lead = { id: number; wa_id: string; name: string; profile_name: string; area: string; source: string; stage: string; opt_in: boolean; brochure_sent_at: string | null; last_message_at: string | null; assigned_name: string | null };
 type Me = { stages: string[] };
 
 export default function Leads() {
@@ -21,7 +21,7 @@ export default function Leads() {
       </div>
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
-          <thead><tr className="border-b border-line text-left text-xs text-mute">{["Naam", "Mobile", "Area", "Stage", "Opt-in", "Source", "Assigned", "Last message"].map((h) => <th key={h} className="px-3 py-2.5 font-medium">{h}</th>)}</tr></thead>
+          <thead><tr className="border-b border-line text-left text-xs text-mute">{["Naam", "Mobile", "Area", "Stage", "Opt-in", "Brochure", "Source", "Assigned", "Last message"].map((h) => <th key={h} className="px-3 py-2.5 font-medium">{h}</th>)}</tr></thead>
           <tbody>
             {(data?.leads ?? []).map((l) => (
               <tr key={l.id} className="border-b border-line/60 last:border-0">
@@ -30,6 +30,7 @@ export default function Leads() {
                 <td className="px-3 py-2">{l.area || "-"}</td>
                 <td className="px-3 py-2"><Badge>{l.stage}</Badge></td>
                 <td className="px-3 py-2">{l.opt_in ? <Badge tone="bg-emerald-100 text-emerald-700">Haan</Badge> : <Badge>Nahi</Badge>}</td>
+                <td className="whitespace-nowrap px-3 py-2">{l.brochure_sent_at ? <Badge tone="bg-sky-100 text-sky-700">Haan · {new Date(l.brochure_sent_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "Asia/Kolkata" })}</Badge> : <span className="text-mute">Nahi</span>}</td>
                 <td className="px-3 py-2 text-mute">{l.source || "-"}</td>
                 <td className="px-3 py-2">{l.assigned_name || "-"}</td>
                 <td className="px-3 py-2 text-mute">{when(l.last_message_at) || "-"}</td>

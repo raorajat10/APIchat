@@ -72,7 +72,7 @@ export default function Campaigns() {
 function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { data: me } = useLoad<{ stages: string[] }>("/api/me");
   const { data: tpl } = useLoad<{ templates: Template[]; note?: string }>("/api/templates");
-  const [f, setF] = useState({ name: "", template_name: "", template_language: "hi", header_image_url: "", area: "" });
+  const [f, setF] = useState({ name: "", template_name: "", template_language: "hi", header_image_url: "", area: "", brochure: "" });
   const [params, setParams] = useState<string[]>([]);
   const approved = (tpl?.templates ?? []).filter((t) => t.status === "APPROVED");
   const chosen = approved.find((t) => t.name === f.template_name && t.language === f.template_language);
@@ -87,10 +87,10 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
   const [msg, setMsg] = useState("");
   useEffect(() => {
     const t = setTimeout(() => {
-      api<{ eligible: number }>(`/api/campaigns?preview=1&stages=${encodeURIComponent(stages.join(","))}&area=${encodeURIComponent(f.area.trim())}`).then((r) => setEligible(r.eligible)).catch(() => setEligible(null));
+      api<{ eligible: number }>(`/api/campaigns?preview=1&stages=${encodeURIComponent(stages.join(","))}&area=${encodeURIComponent(f.area.trim())}&brochure=${f.brochure}`).then((r) => setEligible(r.eligible)).catch(() => setEligible(null));
     }, 300);
     return () => clearTimeout(t);
-  }, [stages, f.area]);
+  }, [stages, f.area, f.brochure]);
   async function save() {
     try {
       if (chosen?.headerFormat === "IMAGE" && !f.header_image_url) throw new Error("Is template mein header image hai: image ka https:// link bharein.");
@@ -143,7 +143,14 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
             ))}
           </div>
         </Field>
-        <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Eligible leads (opt-in, pause nahi{f.area.trim() ? `, area: ${f.area.trim()}` : ""}): <b>{eligible ?? "…"}</b></p>
+        <Field label="Brochure">
+          <select className={inputCls} value={f.brochure} onChange={(e) => setF({ ...f, brochure: e.target.value })}>
+            <option value="">Sab leads</option>
+            <option value="not_sent">Sirf jinhe brochure nahi mila</option>
+            <option value="sent">Sirf jinhe brochure mil chuka</option>
+          </select>
+        </Field>
+        <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Eligible leads (opt-in, pause nahi{f.area.trim() ? `, area: ${f.area.trim()}` : ""}{f.brochure === "not_sent" ? ", brochure nahi mila" : f.brochure === "sent" ? ", brochure mil chuka" : ""}): <b>{eligible ?? "…"}</b></p>
         <div className="flex items-center gap-3"><Button onClick={save}>Campaign banayein</Button><span className="text-sm text-mute">{msg}</span></div>
       </div>
     </Modal>

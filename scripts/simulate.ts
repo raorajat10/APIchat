@@ -4,6 +4,7 @@
 import { one, q } from "../src/db";
 import { handleWebhook } from "../src/lib/inbound";
 import { DEFAULT_FLOW } from "../src/lib/settings";
+import { buildPayload, type Outbound } from "../src/lib/whatsapp";
 
 let n = 0;
 const mk = (wa: string, m: Record<string, unknown>) => ({
@@ -30,7 +31,7 @@ async function advance(min: number) {
 }
 
 const contactId = async (wa: string) => (await one<{ id: number }>("SELECT id FROM contacts WHERE wa_id = $1", [wa]))!.id;
-async function botOut(wa: string): Promise<{ body: string; payload: { rows?: { id: string }[]; buttons?: { id: string }[] } }[]> {
+async function botOut(wa: string): Promise<{ body: string; payload: { rows?: { id: string }[]; buttons?: { id: string }[]; document?: { link: string; filename: string } } }[]> {
   return q("SELECT m.body, m.payload FROM messages m JOIN contacts c ON c.id = m.contact_id WHERE c.wa_id = $1 AND m.direction = 'out' AND m.sent_by = 'bot' ORDER BY m.id", [wa]);
 }
 const lastOut = async (wa: string) => (await botOut(wa)).at(-1)!;
@@ -95,16 +96,32 @@ async function transcript() {
 async function limits() {
   console.log("\n--- Bot limits ---");
 
-  // 1. "और जानकारी" menu: 3 per 7 days, then one last message and stage Hot, then silence.
+  // 1. "और जानकारी": brochure PDF once, one reminder, then silence.
   const a = customer("919800000101");
-  for (let i = 0; i < 5; i++) {
-    await a.btn("और जानकारी");
-    await advance(2);
-  }
-  const aOut = await botOut(a.wa);
-  check("info menu: 3 menus, then 1 final note, then nothing", aOut.length === 4 && aOut.filter((m) => m.body.startsWith(T.infoIntro)).length === 3 && aOut[3].body === T.infoLimit, aOut.map((m) => m.body));
-  check("info menu: 4th press makes the lead Hot", (await one<{ stage: string }>("SELECT stage FROM contacts WHERE wa_id = $1", [a.wa]))!.stage === "Hot");
-  check("info menu: silence is logged", (await limited(a.wa, "info_menu")) === 2);
+  await a.btn("और जानकारी");
+  await advance(2);
+  let aOut = await botOut(a.wa);
+  const first = aOut[0];
+  const wire = buildPayload(a.wa, first?.payload as unknown as Outbound) as { interactive?: { header?: { type: string; document?: { link: string; filename: string } }; action?: { buttons: { reply: { title: string } }[] } } };
+  check("brochure: 1st press = document message with the PDF", aOut.length === 1 && wire.interactive?.header?.type === "document" && !!wire.interactive.header.document?.link.endsWith("/sarvatra-brochure-hindi.pdf") && wire.interactive.header.document?.filename === "Sarvatra Energy Brochure.pdf", wire);
+  check("brochure: buttons are visit + call, no 'और जानकारी'", JSON.stringify(first?.payload.buttons?.map((b) => b.id)) === JSON.stringify(["visit:start", "callback"]), first?.payload.buttons);
+  const ac = await one<{ stage: string; sent: boolean }>("SELECT stage, brochure_sent_at IS NOT NULL AS sent FROM contacts WHERE wa_id = $1", [a.wa]);
+  check("brochure: saved on the lead, stage New -> Interested", !!ac?.sent && ac.stage === "Interested", ac);
+  check("brochure: timeline note", (await one<{ n: number }>("SELECT count(*)::int AS n FROM events WHERE type = 'brochure_sent' AND contact_id = $1", [await contactId(a.wa)]))!.n === 1);
+  await a.btn("और जानकारी");
+  await advance(2);
+  aOut = await botOut(a.wa);
+  check("brochure: 2nd press = one reminder with the same 2 buttons, no PDF", aOut.length === 2 && aOut[1].body.startsWith(T.brochureReminder) && !aOut[1].payload.document && aOut[1].payload.buttons?.length === 2, aOut.map((m) => m.body));
+  await a.btn("और जानकारी");
+  await advance(2);
+  await a.tap("info:menu", "और जानकारी");
+  await advance(2);
+  check("brochure: 3rd press and later = silence (shown in inbox)", (await botOut(a.wa)).length === 2 && (await limited(a.wa, "brochure_reminder")) === 2);
+  // No bot message offers "और जानकारी" after the brochure.
+  await a.tap("info:subsidy", "सब्सिडी");
+  await advance(2);
+  const after = await lastOut(a.wa);
+  check("after brochure: other bot messages have no 'और जानकारी' button", after.body.startsWith(T.infoSubsidy) && !(after.payload.buttons ?? []).some((b) => b.id === "info:menu"), after.payload.buttons);
 
   // 2. Each info topic: once per 7 days.
   const b = customer("919800000102");

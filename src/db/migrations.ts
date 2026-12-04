@@ -168,4 +168,9 @@ CREATE INDEX events_contact_type_idx ON events (contact_id, type, created_at);
 CREATE INDEX messages_campaign_sent_idx ON messages (contact_id, created_at) WHERE sent_by LIKE 'campaign:%';
 `,
   },
+  {
+    // When the bot sent the brochure PDF ("और जानकारी").
+    id: 6,
+    sql: `ALTER TABLE contacts ADD COLUMN brochure_sent_at TIMESTAMPTZ;`,
+  },
 ];

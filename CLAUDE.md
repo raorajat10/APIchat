@@ -31,7 +31,7 @@ Read this first. It is the full context for this project.
 - `src/db/migrations.ts`: versioned SQL. **Add a new entry at the end; never edit an applied one.**
 - `src/lib/flow.ts`: the flow engine. Pure function `runFlow(config, state, input)` → next state, replies, effects.
 - `src/lib/inbound.ts`: webhook processing (idempotent on WhatsApp message id), applies flow effects, Sheet sync.
-- `src/lib/limits.ts`: `botGuard()`, the one place where per-contact bot limits are checked before the flow runs (info menu, topics, bookings, reschedules, callback, hand-over, double tap, 12/24h and 25/7d caps, STOP). Only `sent_by = 'bot'` messages count. Limits live in `settings.ts` (`DEFAULT_LIMITS`) and are editable on the Flow page; a blocked reply is logged as event `bot_limited` and shown in the inbox.
+- `src/lib/limits.ts`: `botGuard()`, the one place where per-contact bot limits are checked before the flow runs (brochure reminder, old info topics, bookings, reschedules, callback, hand-over, double tap, 12/24h and 25/7d caps, STOP). Only `sent_by = 'bot'` messages count. Limits live in `settings.ts` (`DEFAULT_LIMITS`) and are editable on the Flow page; a blocked reply is logged as event `bot_limited` and shown in the inbox.
 - `src/lib/messaging.ts`: `sendToContact` (enforces the 24-hour window for non-template messages), helpers.
 - `src/lib/campaigns.ts`: eligibility rules and `campaignTick` (batch sender).
 - `src/lib/settings.ts`: flow config defaults (areas, slots, all bot texts) stored in the `settings` table.
@@ -70,6 +70,8 @@ Done and tested in test mode: everything listed above, including snooze and CSV 
 Production hardening (2 Dec 2026): DB-backed login limit, migration lock, stuck-batch recovery (`claimed_at`), Meta 131050 → opt-out, Sheet sync after the webhook response (`after()`), batched lead import, security headers, `/api/health`, CI. Features added: template list from Meta + template variables in the campaign form, inbound media viewer (bill photos, PDFs, voice notes), inbox quick replies (managed on the Flow page).
 
 Bot limits (4 Dec 2026): per-contact limits on auto messages, one active booking per contact with "समय बदलें" (reschedule, max 2), auto-message counts on the dashboard, campaign Edit / Delete, Cancel confirm, area filter in the eligible count.
+
+Brochure (4 Dec 2026): "और जानकारी" no longer shows the subsidy / loan / savings menu. First press sends one interactive message with the PDF `public/sarvatra-brochure-hindi.pdf` as document header and the buttons "साइट विज़िट बुक करें" / "कॉल करवाएँ"; it sets `contacts.brochure_sent_at` (migration 6, only after WhatsApp accepted the send), moves New/Qualified to Interested and logs event `brochure_sent` (shown in the chat as "Brochure bheja"). Second press: one reminder ever; after that silence (`bot_limited`). Once the brochure is sent, no bot message shows "और जानकारी". Leads page and CSV have a Brochure column; the campaign form filters by brochure sent / not sent. Brochure link is editable on the Flow page (empty = `APP_URL` + the PDF).
 
 Live since 3 Dec 2026: WhatsApp connected (app "Sarvatra ApI Desk", WABA 3070878869934122, webhook on Vercel, Meta Graph v27.0). Meta error 131070 ("another app is controlling this thread") meant another app (Zapier for WABA) owned the chat thread.
 

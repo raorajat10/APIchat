@@ -14,6 +14,7 @@ export type Contact = {
   bot_paused_until: string | Date | null;
   flow_state: unknown;
   last_inbound_at: string | Date | null;
+  brochure_sent_at?: string | Date | null;
 };
 
 export const WINDOW_MS = 24 * 60 * 60 * 1000;

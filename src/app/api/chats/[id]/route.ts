@@ -14,9 +14,10 @@ export const GET = route<{ id: string }>(async ({ params }) => {
     [id],
   );
   const visits = await q("SELECT id, area, visit_date::text AS visit_date, slot, status, reschedules FROM visits WHERE contact_id = $1 ORDER BY id DESC", [id]);
-  // Times the bot stayed silent because of a limit, shown inside the chat.
+  // Shown inside the chat: times the bot stayed silent because of a limit, and the brochure going out.
   const notes = await q(
-    "SELECT id, data->>'label' AS label, data->>'button' AS button, created_at FROM events WHERE contact_id = $1 AND type = 'bot_limited' ORDER BY id DESC LIMIT 100",
+    `SELECT id, type, CASE WHEN type = 'brochure_sent' THEN 'Brochure bheja' ELSE data->>'label' END AS label, data->>'button' AS button, created_at
+     FROM events WHERE contact_id = $1 AND type IN ('bot_limited', 'brochure_sent') ORDER BY id DESC LIMIT 100`,
     [id],
   );
   await q("UPDATE contacts SET unread_count = 0 WHERE id = $1 AND unread_count > 0", [id]);

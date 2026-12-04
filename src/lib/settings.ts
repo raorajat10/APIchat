@@ -8,6 +8,8 @@ export type FlowConfig = {
   closedWeekdays: number[]; // 0 = Sunday
   visitOwnerUserId: number | null;
   notNowPauseDays: number;
+  brochureUrl: string; // PDF sent on "और जानकारी"; empty = {APP_URL}/sarvatra-brochure-hindi.pdf
+  brochureFilename: string;
   limits: BotLimits;
   entry: { visit: string[]; info: string[]; callback: string[]; notNow: string[] };
   text: {
@@ -21,11 +23,13 @@ export type FlowConfig = {
     notNow: string;
     handover: string;
     optOut: string;
-    infoLimit: string;
+    optIn: string;
+    brochure: string;
+    brochureReminder: string;
     existingBooking: string;
     rescheduleHandover: string;
     capHandover: string;
-    infoIntro: string;
+    // Answers to the old subsidy / loan / savings buttons (still in older chats).
     infoSubsidy: string;
     infoLoan: string;
     infoSavings: string;
@@ -36,7 +40,6 @@ export type FlowConfig = {
 // counted). Every service message costs money, so the bot answers a repeated
 // button only so often. All windows are rolling.
 export type BotLimits = {
-  infoMenuPer7d: number; // "और जानकारी" menu
   infoTopicPer7d: number; // each of subsidy / loan / savings
   visitStartsPer7d: number; // booking flow started
   bookingReminderPer7d: number; // "your visit is already booked" message
@@ -50,7 +53,6 @@ export type BotLimits = {
 };
 
 export const DEFAULT_LIMITS: BotLimits = {
-  infoMenuPer7d: 3,
   infoTopicPer7d: 1,
   visitStartsPer7d: 3,
   bookingReminderPer7d: 1,
@@ -71,11 +73,13 @@ export const DEFAULT_FLOW: FlowConfig = {
   closedWeekdays: [],
   visitOwnerUserId: null,
   notNowPauseDays: 30,
+  brochureUrl: "",
+  brochureFilename: "Sarvatra Energy Brochure.pdf",
   limits: DEFAULT_LIMITS,
   entry: {
     visit: ["साइट विज़िट बुक करें", "फ्री साइट विज़िट", "visit"],
     info: ["और जानकारी", "info"],
-    callback: ["हाँ, कॉल करें", "कॉल करें"],
+    callback: ["हाँ, कॉल करें", "कॉल करें", "कॉल करवाएँ"],
     notNow: ["अभी नहीं"],
   },
   text: {
@@ -89,11 +93,12 @@ export const DEFAULT_FLOW: FlowConfig = {
     notNow: "ठीक है, कोई बात नहीं। जब भी सोलर के बारे में जानना हो, यहाँ मैसेज कर दीजिए। 🙏",
     handover: "धन्यवाद! आपका मैसेज हमारी टीम को मिल गया है, हम जल्द जवाब देंगे।",
     optOut: "आपको अब हमारी ओर से प्रमोशनल मैसेज नहीं आएँगे। दोबारा शुरू करने के लिए START लिखें।",
-    infoLimit: "हमारे इंजीनियर आपको कॉल करके पूरी जानकारी देंगे। 🙏",
+    optIn: "आपका स्वागत है! 🙏 अब आपको हमारे मैसेज फिर से मिलेंगे।",
+    brochure: "यह रहा हमारा ब्रोशर 📘 इसमें सब्सिडी, बैंक लोन और बचत की पूरी जानकारी है। फ्री साइट विज़िट में हमारे इंजीनियर आपके घर के हिसाब से सही सिस्टम बताएँगे।",
+    brochureReminder: "ब्रोशर ऊपर भेज दिया है 👆 साइट विज़िट बुक करें?",
     existingBooking: "आपकी फ्री साइट विज़िट पहले से बुक है:\n📍 {area}\n📅 {date}, {slot}\n\nसमय बदलना हो तो नीचे बटन दबाएँ।",
     rescheduleHandover: "हमारी टीम आपको कॉल करके विज़िट का नया समय तय करेगी। 🙏",
     capHandover: "धन्यवाद! हमारी टीम जल्द आपसे खुद बात करेगी। 🙏",
-    infoIntro: "आप किस बारे में जानना चाहेंगे?",
     infoSubsidy: "🏛️ PM सूर्य घर योजना में घर के सोलर पर ₹78,000 तक की सरकारी सब्सिडी मिलती है (3 kW या ज़्यादा पर)। सब्सिडी सीधे आपके बैंक खाते में आती है और पूरा पेपरवर्क हम करते हैं।",
     infoLoan: "🏦 सोलर के लिए बैंक लोन और आसान EMI उपलब्ध है। लोन की फाइल, DISCOM और इंस्टॉलेशन, सब काम हमारी टीम करती है।",
     infoSavings: "💡 सोलर लगने के बाद बिजली का बिल बहुत कम हो जाता है। आपके घर के बिल के हिसाब से सही बचत हमारे इंजीनियर फ्री साइट विज़िट में बताएँगे।",
@@ -112,11 +117,19 @@ export async function setSetting(key: string, value: unknown): Promise<void> {
   );
 }
 
+// Public address of this app, for links sent to customers (the brochure PDF).
+export function appUrl(): string {
+  const u = process.env.APP_URL || (process.env.VERCEL_PROJECT_PRODUCTION_URL ? "https://" + process.env.VERCEL_PROJECT_PRODUCTION_URL : "http://localhost:3000");
+  return u.replace(/\/+$/, "");
+}
+
 export async function getFlowConfig(): Promise<FlowConfig> {
   const saved = await getSetting<Partial<FlowConfig>>("flow", {});
   return {
     ...DEFAULT_FLOW,
     ...saved,
+    brochureUrl: saved.brochureUrl || appUrl() + "/sarvatra-brochure-hindi.pdf",
+    brochureFilename: saved.brochureFilename || DEFAULT_FLOW.brochureFilename,
     limits: { ...DEFAULT_LIMITS, ...(saved.limits ?? {}) },
     entry: { ...DEFAULT_FLOW.entry, ...(saved.entry ?? {}) },
     text: { ...DEFAULT_FLOW.text, ...(saved.text ?? {}) },

@@ -83,6 +83,15 @@ async function main() {
   const t4 = await campaignTick(NOON_IST);
   check("weekly limit survives deleted campaigns", t4.sent === 0 && t4.skipped === 1, t4);
 
+  // Brochure filter: only leads that did / did not get the brochure PDF.
+  await q("UPDATE contacts SET opt_in = TRUE WHERE wa_id = '919800000003'");
+  await q("UPDATE contacts SET brochure_sent_at = now() WHERE wa_id = '919800000003'");
+  const c5 = await campaign("c5");
+  const c6 = await campaign("c6");
+  const notSent = await addRecipients(c5, [], "", "not_sent");
+  const sent = await addRecipients(c6, [], "", "sent");
+  check("brochure filter: not sent / sent", notSent === 1 && sent === 1, { notSent, sent });
+
   console.log(fails.length ? "RESULT: FAIL" : "RESULT: PASS");
   process.exit(fails.length ? 1 : 0);
 }

@@ -1,15 +1,13 @@
 import { one, q } from "@/db";
 import { ApiError, route, STAGES, str } from "@/lib/api";
-import { addRecipients, ELIGIBLE } from "@/lib/campaigns";
+import { addRecipients, audienceSql, ELIGIBLE } from "@/lib/campaigns";
 
 export const GET = route(async ({ url }) => {
   if (url.searchParams.get("preview")) {
     const stages = (url.searchParams.get("stages") || "").split(",").filter((s) => STAGES.includes(s));
     const params: unknown[] = [];
-    const area = str(url.searchParams.get("area"), 80);
-    let extra = stages.length ? ` AND c.stage = ANY($${params.push(stages)}::text[])` : "";
     // Same filters as addRecipients(), so the count matches the leads that will be added.
-    if (area) extra += ` AND lower(c.area) = lower($${params.push(area)})`;
+    const extra = audienceSql(params, { stages, area: str(url.searchParams.get("area"), 80), brochure: str(url.searchParams.get("brochure"), 10) });
     const r = await one<{ n: number }>(`SELECT count(*)::int AS n FROM contacts c WHERE ${ELIGIBLE} ${extra}`, params);
     return { eligible: r?.n ?? 0 };
   }
@@ -42,6 +40,6 @@ export const POST = route(async ({ body, user }) => {
     "INSERT INTO campaigns (name, template_name, template_language, header_image_url, body_params, created_by) VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id",
     [name, template, str(body.template_language, 10) || "hi", image, JSON.stringify(params), user.id],
   );
-  const recipients = await addRecipients(c!.id, stages, str(body.area, 80));
+  const recipients = await addRecipients(c!.id, stages, str(body.area, 80), str(body.brochure, 10));
   return { id: c!.id, recipients };
 }, "manager");

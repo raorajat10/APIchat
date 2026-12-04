@@ -16,7 +16,7 @@ export const GET = route(async ({ url }) => {
     where.push(`(lower(c.name) LIKE $${i} OR c.wa_id LIKE $${i} OR lower(c.area) LIKE $${i})`);
   }
   const leads = await q(
-    `SELECT c.id, c.wa_id, c.name, c.profile_name, c.area, c.segment, c.source, c.stage, c.opt_in, c.last_message_at, c.created_at, u.name AS assigned_name
+    `SELECT c.id, c.wa_id, c.name, c.profile_name, c.area, c.segment, c.source, c.stage, c.opt_in, c.brochure_sent_at, c.last_message_at, c.created_at, u.name AS assigned_name
      FROM contacts c LEFT JOIN users u ON u.id = c.assigned_to ${where.length ? "WHERE " + where.join(" AND ") : ""}
      ORDER BY c.id DESC LIMIT 1000`,
     params,
