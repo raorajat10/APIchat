@@ -87,3 +87,5 @@ Known facts:
 - WhatsApp number +91 82335 55060, WABA 3070878869934122. It is also connected to Goforsys and to two Zapier workflows ("Sarvatra WA Panel: ..."); those Zapier workflows must be turned off when this app's webhook goes live.
 - Project folder is inside OneDrive; `node_modules` there can slow the laptop.
 - Brand colours: blue #1860A8, red #D8222A, yellow #F0C018. Logo: `public/logo.png` (transparent; never put a background behind it).
+
+Campaign ticks (5 Dec 2026): the app moves running campaigns on by itself through `kickCampaigns()` in `src/lib/campaigns.ts`, which runs at most once a minute (claimed through the `settings` key `campaign_tick_at`). It is called after every WhatsApp webhook, from the inbox polling (`GET /api/chats`) and right away on Start. The GitHub workflow `campaign-scheduler.yml` (every 10 min, often late) is only a backup and needs the repo secret `CRON_SECRET` equal to Vercel's.

@@ -1,7 +1,11 @@
+import { after } from "next/server";
 import { q } from "@/db";
 import { route, str } from "@/lib/api";
+import { kickCampaigns } from "@/lib/campaigns";
 
 export const GET = route(async ({ url, user }) => {
+  // Every open screen polls this, so a running campaign keeps going while the team works.
+  after(() => kickCampaigns());
   const f = url.searchParams.get("filter") || "all";
   const search = str(url.searchParams.get("q"), 60);
   const where: string[] = ["c.last_message_at IS NOT NULL"];

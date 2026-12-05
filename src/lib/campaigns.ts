@@ -109,3 +109,26 @@ export async function campaignTick(now: Date = new Date()): Promise<{ sent: numb
   }
   return out;
 }
+
+// Campaigns keep moving without an outside scheduler: the app calls this on
+// its own traffic (WhatsApp status webhooks, the team's open screens, Start).
+// At most one tick a minute across all servers; campaignTick() applies every
+// rule (quiet hours, daily cap, weekly limit, batches), so extra calls never
+// send more than the rules allow. An outside scheduler is only a backup.
+export async function kickCampaigns(force = false): Promise<void> {
+  const due = await one("SELECT 1 AS x FROM campaigns WHERE status = 'running' OR (status = 'scheduled' AND scheduled_at <= now()) LIMIT 1");
+  if (!due) return;
+  const claimed = await one(
+    `INSERT INTO settings (key, value) VALUES ('campaign_tick_at', to_jsonb(now()::text))
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+     WHERE $1 OR (settings.value #>> '{}')::timestamptz < now() - interval '60 seconds'
+     RETURNING key`,
+    [force],
+  );
+  if (!claimed) return;
+  try {
+    await campaignTick();
+  } catch (e) {
+    console.error("campaign tick failed", e);
+  }
+}

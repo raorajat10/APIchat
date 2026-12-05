@@ -1,5 +1,7 @@
+import { after } from "next/server";
 import { one, q } from "@/db";
 import { ApiError, route } from "@/lib/api";
+import { kickCampaigns } from "@/lib/campaigns";
 
 // action: start | pause | cancel
 export const POST = route<{ id: string }>(async ({ params, body }) => {
@@ -12,6 +14,8 @@ export const POST = route<{ id: string }>(async ({ params, body }) => {
     const n = await one<{ n: number }>("SELECT count(*)::int AS n FROM campaign_recipients WHERE campaign_id = $1 AND status = 'pending'", [id]);
     if (!n?.n) throw new ApiError(400, "Is campaign mein koi eligible (opt-in) lead nahi hai.");
     await q("UPDATE campaigns SET status = 'running' WHERE id = $1", [id]);
+    // First batch right away (quiet hours and limits still apply).
+    after(() => kickCampaigns(true));
   } else if (action === "pause") {
     await q("UPDATE campaigns SET status = 'paused' WHERE id = $1 AND status = 'running'", [id]);
   } else if (action === "cancel") {

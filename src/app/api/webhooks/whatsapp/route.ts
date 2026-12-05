@@ -1,4 +1,5 @@
 import { after } from "next/server";
+import { kickCampaigns } from "@/lib/campaigns";
 import { handleWebhook, WebhookBody } from "@/lib/inbound";
 
 export const maxDuration = 60;
@@ -25,5 +26,7 @@ export async function POST(req: Request) {
     // Return 200 anyway: a 5xx makes Meta retry the same payload for hours.
     console.error("webhook error", e);
   }
+  // Delivery receipts of one batch arrive within seconds, so they move a running campaign on.
+  after(() => kickCampaigns());
   return new Response("OK", { status: 200 });
 }

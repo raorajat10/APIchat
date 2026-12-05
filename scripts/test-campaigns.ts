@@ -2,7 +2,7 @@
 // opt-in only, quiet hours, weekly limit, crash recovery, Meta opt-out (131050)
 // and bulk lead import. Prints RESULT: PASS or RESULT: FAIL.
 import { one, q } from "../src/db";
-import { addRecipients, campaignTick } from "../src/lib/campaigns";
+import { addRecipients, campaignTick, kickCampaigns } from "../src/lib/campaigns";
 import { handleWebhook } from "../src/lib/inbound";
 import { importLeads } from "../src/lib/leads";
 
@@ -91,6 +91,18 @@ async function main() {
   const notSent = await addRecipients(c5, [], "", "not_sent");
   const sent = await addRecipients(c6, [], "", "sent");
   check("brochure filter: not sent / sent", notSent === 1 && sent === 1, { notSent, sent });
+
+  // Self-driving ticks: at most one a minute, whoever calls.
+  await q("UPDATE campaigns SET status = 'running' WHERE id = $1", [c5]);
+  await kickCampaigns(true);
+  const k1 = (await one<{ v: string }>("SELECT value #>> '{}' AS v FROM settings WHERE key = 'campaign_tick_at'"))?.v;
+  await kickCampaigns();
+  const k2 = (await one<{ v: string }>("SELECT value #>> '{}' AS v FROM settings WHERE key = 'campaign_tick_at'"))?.v;
+  await q("UPDATE settings SET value = to_jsonb((now() - interval '2 minutes')::text) WHERE key = 'campaign_tick_at'");
+  await q("UPDATE campaigns SET status = 'running' WHERE id = $1", [c5]);
+  await kickCampaigns();
+  const k3 = (await one<{ v: string }>("SELECT value #>> '{}' AS v FROM settings WHERE key = 'campaign_tick_at'"))?.v;
+  check("auto tick: once a minute", !!k1 && k2 === k1 && !!k3 && new Date(k3) >= new Date(k1), { k1, k2, k3 });
 
   console.log(fails.length ? "RESULT: FAIL" : "RESULT: PASS");
   process.exit(fails.length ? 1 : 0);

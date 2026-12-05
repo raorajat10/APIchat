@@ -1,11 +1,13 @@
 name: Campaign scheduler
 
-# Sends the next batch of every running campaign.
-# The app itself enforces opt-in, weekly limit, quiet hours (9 pm to 9 am IST) and the daily cap,
+# Backup only. The app moves running campaigns on by itself (WhatsApp delivery
+# receipts, open screens, the Start button; see kickCampaigns in src/lib/campaigns.ts).
+# GitHub runs scheduled jobs late and irregularly, so this just catches anything left over.
+# The app enforces opt-in, weekly limit, quiet hours (9 pm to 9 am IST) and the daily cap,
 # so calling this more often never sends more than the rules allow.
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "*/10 * * * *"
   workflow_dispatch:
 
 concurrency:
@@ -23,9 +25,19 @@ jobs:
           APP_URL: ${{ vars.APP_URL || 'https://apichat-iota.vercel.app' }}
         run: |
           if [ -z "$CRON_SECRET" ]; then
-            echo "CRON_SECRET is not set in the repository secrets." >&2
+            echo "::error title=CRON_SECRET missing::Add it in GitHub: Settings > Secrets and variables > Actions > New repository secret, name CRON_SECRET, value = the same CRON_SECRET as on Vercel."
             exit 1
           fi
-          curl --fail-with-body --silent --show-error --max-time 90 \
+          code=$(curl --silent --show-error --max-time 90 --retry 2 --retry-delay 5 \
+            -o body.txt -w "%{http_code}" \
             -H "Authorization: Bearer $CRON_SECRET" \
-            "$APP_URL/api/cron/campaigns"
+            "$APP_URL/api/cron/campaigns") || code="000"
+          echo "HTTP $code"; cat body.txt 2>/dev/null; echo
+          if [ "$code" = "401" ]; then
+            echo "::error title=CRON_SECRET wrong::The GitHub secret CRON_SECRET does not match CRON_SECRET on Vercel. Copy the Vercel value into the GitHub secret again (no spaces or new line)."
+            exit 1
+          fi
+          if [ "$code" != "200" ]; then
+            echo "::error title=App not reachable::$APP_URL/api/cron/campaigns answered HTTP $code."
+            exit 1
+          fi
