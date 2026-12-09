@@ -1,0 +1,111 @@
+"use client";
+import { useState } from "react";
+import { Badge, Button, Card, Field, Page, api, inputCls, useLoad } from "@/components/ui";
+
+type Settings = {
+  enabled: boolean; perDay: number; morning: string; evening: string; retargetDays: number; engagedRetargetDays: number; oldLeadDays: number; language: string;
+  sheets: { name: string; id: string }[]; templates: { name: string; image: string }[];
+};
+type Run = { day: string; slot: string; note: string; picked: number; campaign_id: number | null; template_name: string | null; status: string | null; sent: number | null };
+type Data = { settings: Settings; runs: Run[]; ready: number; counts: { telecaller: string; qualified: number; interested: number; total: number }[]; sheetReader: boolean; serviceAccount: string };
+type Sync = { sheet: string; ok: boolean; error?: string; rows: number; qualified: number; interested: number; excluded: number };
+
+export default function AutoPage() {
+  const { data, reload } = useLoad<Data>("/api/auto");
+  if (!data) return <Page title="Auto campaign">Load ho raha hai...</Page>;
+  return <Editor data={data} reload={reload} />;
+}
+
+function Editor({ data, reload }: { data: Data; reload: () => void }) {
+  const [f, setF] = useState<Settings>(data.settings);
+  const [msg, setMsg] = useState("");
+  const [sync, setSync] = useState<Sync[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setF({ ...f, [k]: v });
+  async function save() {
+    try {
+      await api("/api/auto", { method: "PUT", body: f });
+      setMsg("Save ho gaya.");
+      reload();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function readNow() {
+    setBusy(true);
+    try {
+      setSync((await api<{ sync: Sync[] }>("/api/auto", { method: "POST" })).sync);
+      reload();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const pairs = Math.max(1, Math.floor(f.templates.length / 2));
+  return (
+    <Page title="Auto campaign" sub="Roz subah naye qualified leads ko ek poster, shaam ko unhi ko doosra poster. Telecallers ki sheet se apne aap." actions={<><span className="text-sm text-mute">{msg}</span><Button onClick={save}>Save</Button></>}>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="space-y-4 p-4">
+          <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={f.enabled} onChange={(e) => set("enabled", e.target.checked)} /> Auto campaign chalu rakhein</label>
+          <div className="grid grid-cols-3 gap-3">
+            <Field label="Roz kitne leads"><input type="number" min={0} max={250} className={inputCls} value={f.perDay} onChange={(e) => set("perDay", Number(e.target.value))} /></Field>
+            <Field label="Subah (IST)"><input type="time" className={inputCls} value={f.morning} onChange={(e) => set("morning", e.target.value)} /></Field>
+            <Field label="Shaam (IST)"><input type="time" className={inputCls} value={f.evening} onChange={(e) => set("evening", e.target.value)} /></Field>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <Field label="Dobara bhejna (din baad)" hint="Purane lead ko itne din baad naye poster"><input type="number" className={inputCls} value={f.retargetDays} onChange={(e) => set("retargetDays", Number(e.target.value))} /></Field>
+            <Field label="Button dabane wale ko (din baad)" hint="Jisne 30 din mein reply / button kiya"><input type="number" className={inputCls} value={f.engagedRetargetDays} onChange={(e) => set("engagedRetargetDays", Number(e.target.value))} /></Field>
+            <Field label="Purana lead (din)" hint="Isse purane ko sirf interested ho to"><input type="number" className={inputCls} value={f.oldLeadDays} onChange={(e) => set("oldLeadDays", Number(e.target.value))} /></Field>
+          </div>
+          <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Abhi bhejne layak leads: <b>{data.ready}</b>. Kal subah inme se pehle <b>{Math.min(data.ready, f.perDay)}</b> jaayenge.</p>
+          <div className="space-y-2">
+            <div className="flex items-center justify-between"><h2 className="text-sm font-semibold">Telecallers ki sheets</h2><Button kind="ghost" onClick={readNow} disabled={busy}>{busy ? "Padh raha hai..." : "Sheet abhi padho"}</Button></div>
+            {!data.sheetReader && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-accent">Google service account set nahi hai, isliye sheet nahi padhi ja sakti. Vercel mein GOOGLE_SERVICE_ACCOUNT_EMAIL aur GOOGLE_PRIVATE_KEY bharein.</p>}
+            {data.serviceAccount && <p className="text-xs text-mute">Har sheet ko is email ke saath <b>Viewer</b> share karein: <span className="select-all font-mono">{data.serviceAccount}</span></p>}
+            {f.sheets.map((s, i) => (
+              <div key={i} className="flex gap-2">
+                <input className={inputCls + " max-w-32"} value={s.name} placeholder="Naam" onChange={(e) => set("sheets", f.sheets.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+                <input className={inputCls} value={s.id} placeholder="Sheet ka link" onChange={(e) => set("sheets", f.sheets.map((x, j) => (j === i ? { ...x, id: e.target.value } : x)))} />
+                <Button kind="ghost" onClick={() => set("sheets", f.sheets.filter((_, j) => j !== i))}>✕</Button>
+              </div>
+            ))}
+            <Button kind="ghost" onClick={() => set("sheets", [...f.sheets, { name: "", id: "" }])}>+ Sheet jodein</Button>
+            {sync && <ul className="text-sm">{sync.map((r) => <li key={r.sheet}>{r.sheet}: {r.ok ? `${r.rows} leads, ${r.qualified} qualified (${r.interested} interested), ${r.excluded} bahar` : <span className="text-accent">{r.error}</span>}</li>)}</ul>}
+            {!!data.counts.length && <p className="text-xs text-mute">Sheet se: {data.counts.map((c) => `${c.telecaller} ${c.qualified}/${c.total} qualified`).join(" · ")}</p>}
+          </div>
+          <p className="text-xs text-mute">Qualified = apna ghar / chhat (Q1, Q4, ad form ka &quot;Apna ghar: Haan&quot;), ya Hot / Warm / Cold, ya website / Meta ad se aaya lead. Kabhi nahi: DNC, Wrong number, Not interested, Already installed, kiraye ka ghar / chhat nahi, Meeting fixed, visit book, STOP.</p>
+        </Card>
+        <Card className="space-y-3 p-4">
+          <h2 className="text-sm font-semibold">Templates aur poster (jodi mein: 1-2 pehle din, 3-4 agle din...)</h2>
+          <p className="text-xs text-mute">{pairs} jodi hain, to ek lead ko {pairs} baar tak har baar naye poster jaate hain.</p>
+          {f.templates.map((t, i) => (
+            <div key={i} className="flex items-center gap-2">
+              <span className="w-14 shrink-0 text-xs text-mute">{i % 2 === 0 ? "Subah" : "Shaam"} {Math.floor(i / 2) + 1}</span>
+              <input className={inputCls} value={t.name} onChange={(e) => set("templates", f.templates.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
+              <input className={inputCls} value={t.image} onChange={(e) => set("templates", f.templates.map((x, j) => (j === i ? { ...x, image: e.target.value } : x)))} />
+              <a href={t.image} target="_blank" rel="noreferrer" className="shrink-0 text-sm text-brand underline">Dekho</a>
+              <Button kind="ghost" onClick={() => set("templates", f.templates.filter((_, j) => j !== i))}>✕</Button>
+            </div>
+          ))}
+          <Button kind="ghost" onClick={() => set("templates", [...f.templates, { name: "", image: "" }])}>+ Template jodein</Button>
+        </Card>
+        <Card className="space-y-2 p-4 lg:col-span-2">
+          <h2 className="text-sm font-semibold">Pichhle runs</h2>
+          {!data.runs.length ? <p className="text-sm text-mute">Abhi koi run nahi hua.</p> : (
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-line text-left text-xs text-mute">{["Din", "Kab", "Template", "Leads", "Gaye", "Status", "Note"].map((h) => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
+              <tbody>{data.runs.map((r) => (
+                <tr key={r.day + r.slot} className="border-b border-line last:border-0">
+                  <td className="px-2 py-2">{r.day}</td><td className="px-2 py-2">{r.slot === "morning" ? "Subah" : "Shaam"}</td>
+                  <td className="px-2 py-2">{r.template_name ?? "-"}</td><td className="px-2 py-2">{r.picked}</td><td className="px-2 py-2">{r.sent ?? "-"}</td>
+                  <td className="px-2 py-2">{r.status ? <Badge>{r.status}</Badge> : "-"}</td><td className="px-2 py-2 text-xs text-mute">{r.note}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+        </Card>
+      </div>
+    </Page>
+  );
+}

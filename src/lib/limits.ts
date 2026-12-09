@@ -56,6 +56,16 @@ async function autoSent(contactId: number): Promise<{ day: number; week: number 
   return { day: r?.day ?? 0, week: r?.week ?? 0 };
 }
 
+// Someone from the team wrote to this customer in the last 24 hours.
+async function teamActive(contactId: number): Promise<boolean> {
+  const r = await one<{ n: number }>(
+    `SELECT count(*)::int AS n FROM messages WHERE contact_id = $1 AND direction = 'out' AND sent_by <> 'bot' AND sent_by NOT LIKE 'campaign:%'
+       AND created_at > now() - interval '24 hours'`,
+    [contactId],
+  );
+  return (r?.n ?? 0) > 0;
+}
+
 async function isDoubleTap(contactId: number, msg: WaMessage, seconds: number): Promise<boolean> {
   const key = tapKey(msg);
   if (!key || seconds <= 0) return false;
@@ -65,6 +75,28 @@ async function isDoubleTap(contactId: number, msg: WaMessage, seconds: number): 
     [contactId, msg.id ?? "", String(seconds)],
   );
   return tapKey(prev?.payload) === key;
+}
+
+// The real Meta template, unless the customer already has the brochure (the
+// template always shows "और जानकारी"): then the same poster and buttons go as a
+// free interactive message, which the open 24-hour window allows. Opt-in is not
+// required (owner's decision, 9 Dec 2026); "Opted out" never gets here.
+export function welcomeMessage(cfg: FlowConfig, contact: Pick<Contact, "stage">, ctx: FlowCtx): Outbound {
+  if (cfg.welcomeTemplate && contact.stage !== "Opted out" && !ctx.brochureSent) {
+    return {
+      kind: "template",
+      name: cfg.welcomeTemplate,
+      language: cfg.welcomeTemplateLanguage,
+      headerImageUrl: cfg.welcomeImageUrl,
+      preview: `🖼 [Template: ${cfg.welcomeTemplate}]\n[ साइट विज़िट बुक करें ] [ और जानकारी ] [ अभी नहीं ]`,
+    };
+  }
+  const buttons = [
+    { id: "visit:start", title: "साइट विज़िट बुक करें" },
+    ...(ctx.brochureSent ? [] : [{ id: "info:menu", title: "और जानकारी" }]),
+    { id: "not_now", title: "अभी नहीं" },
+  ];
+  return { kind: "buttons", text: cfg.text.welcome, buttons, image: { link: cfg.welcomeImageUrl } };
 }
 
 export async function botGuard(cfg: FlowConfig, contact: Contact, input: { text: string; replyId: string }, msg: WaMessage, now: Date = new Date()): Promise<Guard> {
@@ -97,7 +129,15 @@ export async function botGuard(cfg: FlowConfig, contact: Contact, input: { text:
   switch (action) {
     case "free_text": {
       if (paused) return skip("not_now");
-      if ((await used(contact.id, ["handover"], 24)) >= L.handoverPer24h) return skip("handover");
+      // A customer who just writes to us ("Hi") gets our campaign template (poster +
+      // "साइट विज़िट बुक करें" / "और जानकारी" / "अभी नहीं") instead of a plain
+      // thank-you. Not while a visit is booked, after an order, or while the team
+      // is chatting.
+      if (L.welcomePer7d > 0 && !active && !["Visit booked", "Quote sent", "Converted"].includes(contact.stage)
+        && (await used(contact.id, ["welcome"], 24 * 7)) < L.welcomePer7d && !(await teamActive(contact.id))) {
+        return { kind: "reply", action, record: "welcome", reason: "", replies: [welcomeMessage(cfg, contact, ctx)], effects: [{ type: "needs_human" }], ctx };
+      }
+      if ((await used(contact.id, ["handover", "welcome"], 24)) >= L.handoverPer24h) return skip("handover");
       return reply("handover", "", cfg.text.handover, [{ type: "needs_human" }]);
     }
     // "और जानकारी": the brochure once, then one reminder ever, then silence.

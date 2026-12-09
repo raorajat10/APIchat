@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 
 export type Outbound =
   | { kind: "text"; text: string }
-  | { kind: "buttons"; text: string; buttons: { id: string; title: string }[]; document?: { link: string; filename: string } }
+  | { kind: "buttons"; text: string; buttons: { id: string; title: string }[]; document?: { link: string; filename: string }; image?: { link: string } }
   | { kind: "list"; text: string; button: string; rows: { id: string; title: string; description?: string }[] }
   | {
       kind: "template";
@@ -35,6 +35,8 @@ export function buildPayload(to: string, m: Outbound): Record<string, unknown> {
       interactive: {
         type: "button",
         // A PDF (the brochure) can ride on top of the buttons in the same message.
+        // Or a poster (the welcome message), so it looks like our campaign templates.
+        ...(m.image && !m.document ? { header: { type: "image", image: { link: m.image.link } } } : {}),
         ...(m.document ? { header: { type: "document", document: { link: m.document.link, filename: clip(m.document.filename, 240) } } } : {}),
         body: { text: clip(m.text, 1024) },
         action: {
@@ -82,7 +84,7 @@ export function buildPayload(to: string, m: Outbound): Record<string, unknown> {
 
 export function previewText(m: Outbound): string {
   if (m.kind === "template") return m.preview;
-  if (m.kind === "buttons") return (m.document ? "📄 " + m.document.filename + "\n" : "") + m.text + "\n" + m.buttons.map((b) => "[ " + b.title + " ]").join(" ");
+  if (m.kind === "buttons") return (m.document ? "📄 " + m.document.filename + "\n" : m.image ? "🖼 Poster\n" : "") + m.text + "\n" + m.buttons.map((b) => "[ " + b.title + " ]").join(" ");
   if (m.kind === "list") return m.text + "\n" + m.rows.map((r) => "• " + r.title).join("\n");
   return m.text;
 }

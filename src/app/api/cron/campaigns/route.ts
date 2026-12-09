@@ -1,3 +1,4 @@
+import { autoTick } from "@/lib/autoCampaign";
 import { campaignTick } from "@/lib/campaigns";
 import { currentUser } from "@/lib/auth";
 
@@ -15,5 +16,7 @@ export async function GET(req: Request) {
     allowed = !!u && u.role !== "agent";
   }
   if (!allowed) return new Response("Unauthorized", { status: 401 });
-  return Response.json(await campaignTick());
+  // The daily auto campaign first (it may create today's run), then the next batch.
+  const auto = await autoTick().catch((e) => ({ note: "auto failed: " + (e instanceof Error ? e.message : String(e)) }));
+  return Response.json({ ...(await campaignTick()), auto });
 }

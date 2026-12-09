@@ -10,6 +10,11 @@ export type FlowConfig = {
   notNowPauseDays: number;
   brochureUrl: string; // PDF sent on "और जानकारी"; empty = {APP_URL}/sarvatra-brochure-hindi.pdf
   brochureFilename: string;
+  welcomeImageUrl: string; // poster on the welcome message; empty = {APP_URL}/wa_poster_zero_investment.jpg
+  // Approved Meta template (poster + the three buttons) sent on "Hi" to an
+  // opted-in customer. Empty = always the free interactive poster instead.
+  welcomeTemplate: string;
+  welcomeTemplateLanguage: string;
   limits: BotLimits;
   entry: { visit: string[]; info: string[]; callback: string[]; notNow: string[] };
   text: {
@@ -22,6 +27,7 @@ export type FlowConfig = {
     callback: string;
     notNow: string;
     handover: string;
+    welcome: string;
     optOut: string;
     optIn: string;
     brochure: string;
@@ -46,6 +52,7 @@ export type BotLimits = {
   reschedulesPerBooking: number;
   callbackPer24h: number;
   handoverPer24h: number; // acknowledgement of a typed message
+  welcomePer7d: number; // poster + buttons when a customer just writes to us ("Hi"); 0 = off
   doubleTapSeconds: number; // same button again within this time is ignored
   autoPer24h: number; // all bot messages, last slot kept for the hand-over note
   autoPer7d: number;
@@ -59,6 +66,7 @@ export const DEFAULT_LIMITS: BotLimits = {
   reschedulesPerBooking: 2,
   callbackPer24h: 1,
   handoverPer24h: 1,
+  welcomePer7d: 1,
   doubleTapSeconds: 60,
   autoPer24h: 12,
   autoPer7d: 25,
@@ -75,6 +83,9 @@ export const DEFAULT_FLOW: FlowConfig = {
   notNowPauseDays: 30,
   brochureUrl: "",
   brochureFilename: "Sarvatra Energy Brochure.pdf",
+  welcomeImageUrl: "",
+  welcomeTemplate: "sarvatra_visit_zero_investment",
+  welcomeTemplateLanguage: "hi",
   limits: DEFAULT_LIMITS,
   entry: {
     visit: ["साइट विज़िट बुक करें", "फ्री साइट विज़िट", "visit"],
@@ -92,6 +103,7 @@ export const DEFAULT_FLOW: FlowConfig = {
     callback: "धन्यवाद! 🙏 हमारी टीम थोड़ी देर में आपको कॉल करेगी।",
     notNow: "ठीक है, कोई बात नहीं। जब भी सोलर के बारे में जानना हो, यहाँ मैसेज कर दीजिए। 🙏",
     handover: "धन्यवाद! आपका मैसेज हमारी टीम को मिल गया है, हम जल्द जवाब देंगे।",
+    welcome: "नमस्ते! 🙏 Sarvatra Energy, जयपुर में आपका स्वागत है।\n\n☀️ बिना पैसे लगाए घर पर सोलर लगवाएँ\n🏛️ PM सूर्य घर सब्सिडी, बैंक लोन और DISCOM का पूरा काम हमारी टीम करती है\n\nफ्री साइट विज़िट के लिए नीचे बटन दबाएँ 👇",
     optOut: "आपको अब हमारी ओर से प्रमोशनल मैसेज नहीं आएँगे। दोबारा शुरू करने के लिए START लिखें।",
     optIn: "आपका स्वागत है! 🙏 अब आपको हमारे मैसेज फिर से मिलेंगे।",
     brochure: "यह रहा हमारा ब्रोशर 📘 इसमें सब्सिडी, बैंक लोन और बचत की पूरी जानकारी है। फ्री साइट विज़िट में हमारे इंजीनियर आपके घर के हिसाब से सही सिस्टम बताएँगे।",
@@ -130,6 +142,9 @@ export async function getFlowConfig(): Promise<FlowConfig> {
     ...saved,
     brochureUrl: saved.brochureUrl || appUrl() + "/sarvatra-brochure-hindi.pdf",
     brochureFilename: saved.brochureFilename || DEFAULT_FLOW.brochureFilename,
+    welcomeImageUrl: saved.welcomeImageUrl || appUrl() + "/wa_poster_zero_investment.jpg",
+    welcomeTemplate: typeof saved.welcomeTemplate === "string" ? saved.welcomeTemplate : DEFAULT_FLOW.welcomeTemplate,
+    welcomeTemplateLanguage: saved.welcomeTemplateLanguage || DEFAULT_FLOW.welcomeTemplateLanguage,
     limits: { ...DEFAULT_LIMITS, ...(saved.limits ?? {}) },
     entry: { ...DEFAULT_FLOW.entry, ...(saved.entry ?? {}) },
     text: { ...DEFAULT_FLOW.text, ...(saved.text ?? {}) },

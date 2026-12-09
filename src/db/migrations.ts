@@ -173,4 +173,27 @@ CREATE INDEX messages_campaign_sent_idx ON messages (contact_id, created_at) WHE
     id: 6,
     sql: `ALTER TABLE contacts ADD COLUMN brochure_sent_at TIMESTAMPTZ;`,
   },
+  {
+    // Auto campaign: what the telecallers' sheets say about a lead, and one row
+    // per morning / evening run (the evening goes to the morning's leads).
+    id: 7,
+    sql: `
+ALTER TABLE contacts ADD COLUMN sheet_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE contacts ADD COLUMN sheet_qualified BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE contacts ADD COLUMN sheet_interested BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE contacts ADD COLUMN lead_date DATE;
+ALTER TABLE contacts ADD COLUMN telecaller TEXT NOT NULL DEFAULT '';
+CREATE TABLE auto_runs (
+  day DATE NOT NULL,
+  slot TEXT NOT NULL,
+  campaign_id INTEGER REFERENCES campaigns(id) ON DELETE SET NULL,
+  contact_ids INTEGER[] NOT NULL DEFAULT '{}',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (day, slot)
+);
+ALTER TABLE auto_runs ENABLE ROW LEVEL SECURITY;
+CREATE INDEX messages_in_idx ON messages (contact_id, created_at) WHERE direction = 'in';
+`,
+  },
 ];

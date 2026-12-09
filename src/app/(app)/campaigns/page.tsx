@@ -41,7 +41,7 @@ export default function Campaigns() {
     }
   }
   return (
-    <Page title="Campaigns" sub="Approved template sirf opt-in leads ko. Raat 9 se subah 9 tak koi message nahi jata." actions={<><span className="text-xs text-mute">{note}</span><a className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-medium hover:bg-canvas" href="/api/export?type=campaigns">Report (CSV)</a><Button kind="ghost" onClick={tick}>Agla batch bhejein</Button><Button onClick={() => setShow(true)}>+ Naya campaign</Button></>}>
+    <Page title="Campaigns" sub="Approved template sabhi leads ko (STOP aur Wrong number chhod kar). Raat 9 se subah 9 tak koi message nahi jata." actions={<><span className="text-xs text-mute">{note}</span><a className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-medium hover:bg-canvas" href="/api/export?type=campaigns">Report (CSV)</a><Button kind="ghost" onClick={tick}>Agla batch bhejein</Button><Button onClick={() => setShow(true)}>+ Naya campaign</Button></>}>
       <div className="space-y-3">
         {(data?.campaigns ?? []).map((c) => (
           <Card key={c.id} className="p-4">
@@ -150,7 +150,7 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
             <option value="sent">Sirf jinhe brochure mil chuka</option>
           </select>
         </Field>
-        <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Eligible leads (opt-in, pause nahi{f.area.trim() ? `, area: ${f.area.trim()}` : ""}{f.brochure === "not_sent" ? ", brochure nahi mila" : f.brochure === "sent" ? ", brochure mil chuka" : ""}): <b>{eligible ?? "…"}</b></p>
+        <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Eligible leads (STOP / wrong number nahi, pause nahi{f.area.trim() ? `, area: ${f.area.trim()}` : ""}{f.brochure === "not_sent" ? ", brochure nahi mila" : f.brochure === "sent" ? ", brochure mil chuka" : ""}): <b>{eligible ?? "…"}</b></p>
         <div className="flex items-center gap-3"><Button onClick={save}>Campaign banayein</Button><span className="text-sm text-mute">{msg}</span></div>
       </div>
     </Modal>

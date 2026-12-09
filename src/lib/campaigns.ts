@@ -2,14 +2,17 @@ import { one, q } from "@/db";
 import { getSetting } from "./settings";
 import { sendToContact } from "./messaging";
 
-export type CampaignRules = { perTick: number; maxPerLeadPerWeek: number; quietStartHour: number; quietEndHour: number; dailyCap: number };
-export const DEFAULT_RULES: CampaignRules = { perTick: 20, maxPerLeadPerWeek: 2, quietStartHour: 21, quietEndHour: 9, dailyCap: 250 };
+// engagedMaxPerLeadPerWeek: a lead who wrote or pressed a button in the last
+// 30 days (owner's rule, 9 Dec 2026) may get more than the normal weekly limit.
+export type CampaignRules = { perTick: number; maxPerLeadPerWeek: number; engagedMaxPerLeadPerWeek: number; quietStartHour: number; quietEndHour: number; dailyCap: number };
+export const DEFAULT_RULES: CampaignRules = { perTick: 20, maxPerLeadPerWeek: 2, engagedMaxPerLeadPerWeek: 4, quietStartHour: 21, quietEndHour: 9, dailyCap: 250 };
 
 const istHour = (now = new Date()) => new Date(now.getTime() + 19800000).getUTCHours();
 
-// Who may receive a marketing template: opted in, not opted out, not paused,
-// and under the weekly limit.
-export const ELIGIBLE = `c.opt_in AND c.stage NOT IN ('Opted out', 'Wrong number')
+// Who may receive a marketing template: every lead except "Opted out" (STOP or
+// Meta 131050) and "Wrong number", not paused, and under the weekly limit. The
+// owner decided (9 Dec 2026) that opt-in is not required.
+export const ELIGIBLE = `c.stage NOT IN ('Opted out', 'Wrong number')
   AND (c.bot_paused_until IS NULL OR c.bot_paused_until < now())`;
 
 // Optional campaign filters. "not_sent" / "sent": only leads that have not got
@@ -74,13 +77,14 @@ export async function campaignTick(now: Date = new Date()): Promise<{ sent: numb
       [c.id, budget],
     );
     for (const r of batch) {
-      const contact = await one<{ id: number; wa_id: string; name: string; profile_name: string; last_inbound_at: string | null; ok: boolean; recent: number }>(
+      const contact = await one<{ id: number; wa_id: string; name: string; profile_name: string; last_inbound_at: string | null; ok: boolean; recent: number; engaged: boolean }>(
         `SELECT c.id, c.wa_id, c.name, c.profile_name, c.last_inbound_at, (${ELIGIBLE}) AS ok,
+           EXISTS (SELECT 1 FROM messages mi WHERE mi.contact_id = c.id AND mi.direction = 'in' AND mi.created_at > now() - interval '30 days') AS engaged,
            (SELECT count(*)::int FROM messages m WHERE m.contact_id = c.id AND m.direction = 'out' AND m.sent_by LIKE 'campaign:%' AND m.status <> 'failed' AND m.created_at > now() - interval '7 days') AS recent
          FROM contacts c WHERE c.id = $1`,
         [r.contact_id],
       );
-      if (!contact || !contact.ok || contact.recent >= rules.maxPerLeadPerWeek) {
+      if (!contact || !contact.ok || contact.recent >= (contact.engaged ? rules.engagedMaxPerLeadPerWeek : rules.maxPerLeadPerWeek)) {
         await q("UPDATE campaign_recipients SET status = 'skipped', error = $2 WHERE id = $1", [r.id, !contact?.ok ? "not eligible" : "weekly limit"]);
         out.skipped++;
         continue;
@@ -116,6 +120,17 @@ export async function campaignTick(now: Date = new Date()): Promise<{ sent: numb
 // rule (quiet hours, daily cap, weekly limit, batches), so extra calls never
 // send more than the rules allow. An outside scheduler is only a backup.
 export async function kickCampaigns(force = false): Promise<void> {
+  // The daily auto campaign (morning / evening) creates its campaigns here.
+  try {
+    const auto = await one(
+      `INSERT INTO settings (key, value) VALUES ('auto_tick_at', to_jsonb(now()::text))
+       ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+       WHERE (settings.value #>> '{}')::timestamptz < now() - interval '60 seconds' RETURNING key`,
+    );
+    if (auto) await (await import("./autoCampaign")).autoTick();
+  } catch (e) {
+    console.error("auto campaign failed", e);
+  }
   const due = await one("SELECT 1 AS x FROM campaigns WHERE status = 'running' OR (status = 'scheduled' AND scheduled_at <= now()) LIMIT 1");
   if (!due) return;
   const claimed = await one(

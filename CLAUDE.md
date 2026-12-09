@@ -40,12 +40,15 @@ Read this first. It is the full context for this project.
 - `src/lib/leads.ts`: bulk lead import (chunks of 500, one row per number).
 - `src/app/api/templates`: approved templates from Meta (needs `WHATSAPP_WABA_ID`). `api/media/[id]`: streams a file a customer sent. `api/canned`: inbox quick replies. `api/health`: uptime check.
 - `scripts/simulate.ts`: end-to-end booking conversation against the real handler.
-- `scripts/test-campaigns.ts`: campaign rules (opt-in, quiet hours, weekly limit, crash recovery, Meta 131050 opt-out, bulk import).
+- `src/lib/sheetLeads.ts`: reads the telecallers' Google Sheets (tabs "Meri Calling", "Website Leads", "DNC"; read-only, service account) and `qualify()` decides who is a qualified lead (no such column exists; see the comment there).
+- `src/lib/autoCampaign.ts`: daily auto campaign (`autoTick`, run from `kickCampaigns` and the cron route); settings key `auto_campaign`, table `auto_runs`; screen `/auto`.
+- `scripts/test-auto.ts`: sheet qualification, morning/evening runs, retargeting, engaged weekly limit.
+- `scripts/test-campaigns.ts`: campaign rules (no opted-out / wrong number, quiet hours, weekly limit, crash recovery, Meta 131050 opt-out, bulk import).
 - `.github/workflows/ci.yml`: type-check, lint, `npm test`, build on every push.
 
 ## Rules that must not be weakened
-- Marketing templates go **only to opt-in contacts**; never to "Opted out" or "Wrong number".
-- Max 2 campaign messages per lead per 7 days; no sends 21:00 to 09:00 IST; daily cap; batches of 20.
+- Marketing templates go to every lead **except "Opted out" (STOP, Meta 131050) and "Wrong number"**. Opt-in is NOT required: the owner decided this on 9 Dec 2026 after being told the risk (blocks/reports lower the number's quality rating and limits). Never send to "Opted out" or "Wrong number".
+- Max 2 campaign messages per lead per 7 days (4 for a lead who wrote or pressed a button in the last 30 days, owner's rule 9 Dec 2026); no sends 21:00 to 09:00 IST; daily cap; batches of 20.
 - Free-form messages only inside 24 hours of the customer's last message.
 - Webhook POST must verify `X-Hub-Signature-256`; always answer 200 after verification.
 - Campaign daily cap and weekly limit are counted from `messages.sent_by LIKE 'campaign:%'`, so deleting a campaign never resets them.
@@ -89,3 +92,5 @@ Known facts:
 - Brand colours: blue #1860A8, red #D8222A, yellow #F0C018. Logo: `public/logo.png` (transparent; never put a background behind it).
 
 Campaign ticks (5 Dec 2026): the app moves running campaigns on by itself through `kickCampaigns()` in `src/lib/campaigns.ts`, which runs at most once a minute (claimed through the `settings` key `campaign_tick_at`). It is called after every WhatsApp webhook, from the inbox polling (`GET /api/chats`) and right away on Start. The GitHub workflow `campaign-scheduler.yml` (every 10 min, often late) is only a backup and needs the repo secret `CRON_SECRET` equal to Vercel's.
+
+"Hi" welcome + auto campaign (9 Dec 2026, not deployed yet): a customer's first typed message ("Hi") gets the approved template `sarvatra_visit_zero_investment` (poster + "साइट विज़िट बुक करें" / "और जानकारी" / "अभी नहीं"); after the brochure, the same poster as a free interactive message. Opt-in is no longer required for campaigns (owner's decision). Auto campaign (/auto, off until switched on): 09:30 IST up to 100 qualified leads from the telecallers' sheets (Bhoomika, Priyanshi) get template A, 19:00 the same leads get its partner B; fresh leads first, then retargeting after 7 days (3 if engaged), leads older than 30 days only if interested; each run takes the template pair the leads have seen least. Needs GOOGLE_SERVICE_ACCOUNT_EMAIL / GOOGLE_PRIVATE_KEY on Vercel and each sheet shared (Viewer) with that email. Template → poster mapping in `DEFAULT_AUTO` is a best guess (only zero_paisa_solar → wa_poster_zero_investment.jpg is confirmed).

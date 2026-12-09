@@ -1,5 +1,5 @@
 // Checks the campaign rules without WhatsApp (in-memory database, dry-run):
-// opt-in only, quiet hours, weekly limit, crash recovery, Meta opt-out (131050)
+// no "Opted out" / "Wrong number", quiet hours, weekly limit, crash recovery, Meta opt-out (131050)
 // and bulk lead import. Prints RESULT: PASS or RESULT: FAIL.
 import { one, q } from "../src/db";
 import { addRecipients, campaignTick, kickCampaigns } from "../src/lib/campaigns";
@@ -41,9 +41,10 @@ async function main() {
   const bigRes = await importLeads(big, "test");
   check("1200-lead import", bigRes.added === 1200, bigRes);
 
-  // Only opt-in leads become recipients.
+  // Opted out and wrong numbers never become recipients (opt-in is not needed).
+  await q("UPDATE contacts SET stage = 'Wrong number' WHERE wa_id <> ALL($1::text[])", [["919800000001", "919800000002"]]);
   const c1 = await campaign("c1");
-  check("only opt-in recipients", (await addRecipients(c1, ["Qualified"], "")) === 2);
+  check("wrong numbers left out", (await addRecipients(c1, ["Qualified"], "")) === 2);
   await q("UPDATE campaigns SET status = 'running' WHERE id = $1", [c1]);
 
   // Quiet hours: nothing goes out at night.
@@ -84,13 +85,14 @@ async function main() {
   check("weekly limit survives deleted campaigns", t4.sent === 0 && t4.skipped === 1, t4);
 
   // Brochure filter: only leads that did / did not get the brochure PDF.
-  await q("UPDATE contacts SET opt_in = TRUE WHERE wa_id = '919800000003'");
+  // Chetan never opted in: he is still a recipient.
+  await q("UPDATE contacts SET stage = 'Qualified' WHERE wa_id = '919800000003'");
   await q("UPDATE contacts SET brochure_sent_at = now() WHERE wa_id = '919800000003'");
   const c5 = await campaign("c5");
   const c6 = await campaign("c6");
   const notSent = await addRecipients(c5, [], "", "not_sent");
   const sent = await addRecipients(c6, [], "", "sent");
-  check("brochure filter: not sent / sent", notSent === 1 && sent === 1, { notSent, sent });
+  check("brochure filter: not sent / sent (no opt-in needed)", notSent === 1 && sent === 1, { notSent, sent });
 
   // Self-driving ticks: at most one a minute, whoever calls.
   await q("UPDATE campaigns SET status = 'running' WHERE id = $1", [c5]);

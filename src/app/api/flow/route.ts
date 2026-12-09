@@ -4,7 +4,7 @@ import { BotLimits, DEFAULT_FLOW, FlowConfig, getFlowConfig, getSetting, setSett
 // Allowed range for every limit; out-of-range values are clamped.
 const LIMIT_RANGE: Record<keyof BotLimits, [number, number]> = {
   infoTopicPer7d: [0, 10], visitStartsPer7d: [1, 20], bookingReminderPer7d: [0, 10],
-  reschedulesPerBooking: [0, 10], callbackPer24h: [0, 10], handoverPer24h: [0, 10], doubleTapSeconds: [0, 600],
+  reschedulesPerBooking: [0, 10], callbackPer24h: [0, 10], handoverPer24h: [0, 10], welcomePer7d: [0, 10], doubleTapSeconds: [0, 600],
   autoPer24h: [2, 100], autoPer7d: [2, 300], capPauseHours: [1, 168],
 };
 
@@ -40,6 +40,18 @@ export const PUT = route(async ({ body }) => {
     if (brochureUrl && !/^https:\/\/\S+$/.test(brochureUrl)) throw new ApiError(400, "Brochure ka link https:// se shuru hona chahiye.");
     if (brochureUrl === cur.brochureUrl && !saved.brochureUrl) brochureUrl = "";
   }
+  // Poster for the "Hi" welcome: empty means public/wa_poster_zero_investment.jpg.
+  let welcomeImageUrl = saved.welcomeImageUrl ?? "";
+  if (typeof body.welcomeImageUrl === "string") {
+    welcomeImageUrl = body.welcomeImageUrl.trim();
+    if (welcomeImageUrl && !/^https:\/\/\S+$/.test(welcomeImageUrl)) throw new ApiError(400, "Poster ka link https:// se shuru hona chahiye.");
+    if (welcomeImageUrl === cur.welcomeImageUrl && !saved.welcomeImageUrl) welcomeImageUrl = "";
+  }
+  let welcomeTemplate = cur.welcomeTemplate;
+  if (typeof body.welcomeTemplate === "string") {
+    welcomeTemplate = body.welcomeTemplate.trim().toLowerCase();
+    if (welcomeTemplate && !/^[a-z0-9_]{1,512}$/.test(welcomeTemplate)) throw new ApiError(400, "Template ka naam sirf a-z, 0-9 aur _ ho sakta hai.");
+  }
   if (limits.autoPer7d < limits.autoPer24h) throw new ApiError(400, "7 din ki auto-message limit, 24 ghante wali se kam nahi ho sakti.");
   const next: FlowConfig = {
     ...cur,
@@ -50,6 +62,8 @@ export const PUT = route(async ({ body }) => {
     closedWeekdays: Array.isArray(body.closedWeekdays) ? (body.closedWeekdays as unknown[]).map(Number).filter((n) => n >= 0 && n <= 6) : cur.closedWeekdays,
     visitOwnerUserId: "visitOwnerUserId" in body ? (body.visitOwnerUserId ? Number(body.visitOwnerUserId) : null) : cur.visitOwnerUserId,
     brochureUrl,
+    welcomeImageUrl,
+    welcomeTemplate,
     limits,
     text,
   };

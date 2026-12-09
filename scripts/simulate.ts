@@ -232,9 +232,76 @@ async function limits() {
   check("only bot messages were sent here", counted?.n === 0);
 }
 
+// "Hi" from a customer: the poster with the booking buttons, not a plain thank-you.
+async function welcome() {
+  console.log("\n--- Welcome on Hi ---");
+  const w = customer("919800000201");
+  await w.text("Hi");
+  let out = await botOut(w.wa);
+  const p = buildPayload(w.wa, out[0].payload as unknown as Outbound) as { type?: string; template?: { name: string; components?: { parameters: { image?: { link: string } }[] }[] } };
+  check("hi (new, no opt-in): one approved template", out.length === 1 && p.type === "template" && p.template?.name === DEFAULT_FLOW.welcomeTemplate, out);
+  check("hi: poster goes as the template header", !!p.template?.components?.[0]?.parameters[0]?.image?.link.endsWith("/wa_poster_zero_investment.jpg"), p.template);
+  const wc = await one<{ needs_human: boolean }>("SELECT needs_human FROM contacts WHERE wa_id = $1", [w.wa]);
+  check("hi: team still sees it as waiting", !!wc?.needs_human);
+  await advance(5);
+  await w.text("hello");
+  check("second hi the same day: silence", (await botOut(w.wa)).length === 1);
+  await advance(60 * 25);
+  await w.text("rate kya hai");
+  out = await botOut(w.wa);
+  check("next day inside 7 days: plain hand-over, no second poster", out.length === 2 && out[1].body === T.handover, out.map((m) => m.body));
+  await advance(60 * 24 * 7);
+  await w.text("Hi");
+  out = await botOut(w.wa);
+  check("after 7 days: welcome again", out.length === 3 && out[2].body.includes(DEFAULT_FLOW.welcomeTemplate));
+  // The welcome button starts the booking flow.
+  await advance(2);
+  await w.tap("visit:start", "साइट विज़िट बुक करें");
+  check("welcome button starts booking", (await lastOut(w.wa)).body.startsWith(T.askArea.slice(0, 10)));
+
+  // Imported lead writes "Hi": the same template; its "अभी नहीं" works.
+  const t = customer("919800000204");
+  await q("INSERT INTO contacts (wa_id, name, opt_in, opt_in_at, stage) VALUES ($1, 'Suresh', TRUE, now(), 'Qualified')", [t.wa]);
+  await t.text("Hi");
+  out = await botOut(t.wa);
+  const tp = buildPayload(t.wa, out[0]?.payload as unknown as Outbound) as { type?: string; template?: { name: string; components?: { type: string; parameters: { image?: { link: string } }[] }[] } };
+  check("imported lead hi: the approved template", out.length === 1 && tp.type === "template" && tp.template?.name === DEFAULT_FLOW.welcomeTemplate, out);
+  check("imported lead hi: poster as template header", !!tp.template?.components?.[0]?.parameters[0]?.image?.link.endsWith("/wa_poster_zero_investment.jpg"));
+  await advance(2);
+  await t.btn("अभी नहीं");
+  check("template 'अभी नहीं' button works", (await lastOut(t.wa)).body === T.notNow);
+  // Brochure already sent: no template (it would show "और जानकारी" again).
+  const b = customer("919800000205");
+  await q("INSERT INTO contacts (wa_id, opt_in, stage, brochure_sent_at) VALUES ($1, TRUE, 'Interested', now())", [b.wa]);
+  await b.text("Hi");
+  out = await botOut(b.wa);
+  check("brochure sent: interactive, no 'और जानकारी'", out.length === 1 && out[0].payload.buttons?.length === 2 && !out[0].body.includes("और जानकारी"), out);
+  // The interactive welcome's "अभी नहीं".
+  await advance(2);
+  await w.tap("not_now", "अभी नहीं");
+  check("interactive 'अभी नहीं' works", (await lastOut(w.wa)).body === T.notNow, (await lastOut(w.wa)).body);
+
+  // Customer with a booked visit gets the normal hand-over, not the poster.
+  const v = customer("919800000202");
+  await v.btn("साइट विज़िट बुक करें");
+  await advance(2);
+  await book(v);
+  await advance(2);
+  await v.text("Hi");
+  check("booked customer: no poster", (await lastOut(v.wa)).body === T.handover, (await lastOut(v.wa)).body);
+
+  // STOP, then Hi: nothing.
+  const s = customer("919800000203");
+  await s.text("STOP");
+  await advance(2);
+  await s.text("Hi");
+  check("after STOP: no welcome", (await botOut(s.wa)).length === 1);
+}
+
 async function main() {
   await transcript();
   await limits();
+  await welcome();
   console.log(fails.length ? `RESULT: FAIL (${fails.join(", ")})` : "RESULT: PASS");
   process.exit(fails.length ? 1 : 0);
 }

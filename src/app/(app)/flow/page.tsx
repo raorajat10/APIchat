@@ -2,20 +2,20 @@
 import { useState } from "react";
 import { Button, Card, Field, Page, api, inputCls, useLoad } from "@/components/ui";
 
-type Flow = { enabled: boolean; areas: string[]; slots: string[]; daysAhead: number; closedWeekdays: number[]; visitOwnerUserId: number | null; brochureUrl: string; limits: Record<string, number>; text: Record<string, string> };
+type Flow = { enabled: boolean; areas: string[]; slots: string[]; daysAhead: number; closedWeekdays: number[]; visitOwnerUserId: number | null; brochureUrl: string; welcomeTemplate: string; welcomeImageUrl: string; limits: Record<string, number>; text: Record<string, string> };
 // Per-contact limits on the bot's own messages. Team replies are never counted.
 const LIMITS: [string, string][] = [
   ["infoTopicPer7d", "Purane buttons: subsidy / loan / bachat (7 din mein)"],
   ["visitStartsPer7d", "Booking shuru karna (7 din mein)"], ["bookingReminderPer7d", "'Booking pehle se hai' message (7 din mein)"],
   ["reschedulesPerBooking", "Ek booking ka samay badalna (kitni baar)"], ["callbackPer24h", "'Call karein' ka jawab (24 ghante mein)"],
-  ["handoverPer24h", "Likhe sawal par jawab (24 ghante mein)"], ["doubleTapSeconds", "Double tap: itne second mein same button ignore"],
+  ["handoverPer24h", "Likhe sawal par jawab (24 ghante mein)"], ["welcomePer7d", "'Hi' par poster + button wala welcome (7 din mein, 0 = band)"], ["doubleTapSeconds", "Double tap: itne second mein same button ignore"],
   ["autoPer24h", "Kul auto messages (24 ghante mein)"], ["autoPer7d", "Kul auto messages (7 din mein)"], ["capPauseHours", "Kul limit ke baad bot ruke (ghante)"],
 ];
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const TEXTS: [string, string][] = [
   ["askArea", "Area poochne ka message"], ["askDate", "Din poochne ka message"], ["askSlot", "Samay poochne ka message"],
   ["confirm", "Confirm message ({area} {date} {slot})"], ["booked", "Booking ho jaane ka message"], ["callback", "'Call karein' ka jawab"],
-  ["notNow", "'Abhi nahi' ka jawab"], ["handover", "Sawal aane par (team ko handover)"],
+  ["notNow", "'Abhi nahi' ka jawab"], ["welcome", "'Hi' / pehla message aane par welcome (poster + button ke saath)"], ["handover", "Sawal aane par (team ko handover)"],
   ["infoSubsidy", "Jaankari: subsidy"], ["infoLoan", "Jaankari: loan / EMI"], ["infoSavings", "Jaankari: bachat"],
   ["brochure", "'और जानकारी': brochure PDF ke saath message"], ["brochureReminder", "'और जानकारी' dobara: ek baar yaad (phir bot chup)"],
   ["optIn", "START likhne par"], ["existingBooking", "Booking pehle se hai ({area} {date} {slot}), 'समय बदलें' button ke saath"],
@@ -53,6 +53,12 @@ function Editor({ initial }: { initial: Flow }) {
           </div>
           <Field label="Brochure PDF ka link ('और जानकारी' par jaata hai)" hint="Khaali chhodein to app wala brochure (sarvatra-brochure-hindi.pdf) jaayega.">
             <div className="flex gap-2"><input className={inputCls} value={f.brochureUrl} onChange={(e) => setF({ ...f, brochureUrl: e.target.value })} /><a href={f.brochureUrl} target="_blank" rel="noreferrer" className="shrink-0 self-center text-sm text-brand underline">Kholein</a></div>
+          </Field>
+          <Field label="'Hi' par jaane wala template (Meta ka naam)" hint="Yeh asli template jaata hai. Jisko brochure mil chuka (ya khaali chhodne par sabko) wahi poster + button free message mein.">
+            <input className={inputCls} value={f.welcomeTemplate} onChange={(e) => setF({ ...f, welcomeTemplate: e.target.value })} placeholder="sarvatra_visit_zero_investment" />
+          </Field>
+          <Field label="Welcome poster ka link (template ki header image)" hint="Template wali image hi rakhein. Khaali = wa_poster_zero_investment.jpg">
+            <div className="flex gap-2"><input className={inputCls} value={f.welcomeImageUrl} onChange={(e) => setF({ ...f, welcomeImageUrl: e.target.value })} /><a href={f.welcomeImageUrl} target="_blank" rel="noreferrer" className="shrink-0 self-center text-sm text-brand underline">Kholein</a></div>
           </Field>
           <Field label="Chhutti ke din (in dino visit nahi)">
             <div className="flex flex-wrap gap-1.5">{DAYS.map((d, i) => (<button key={d} type="button" onClick={() => setF({ ...f, closedWeekdays: f.closedWeekdays.includes(i) ? f.closedWeekdays.filter((x) => x !== i) : [...f.closedWeekdays, i] })} className={`rounded-full border px-3 py-1 text-xs ${f.closedWeekdays.includes(i) ? "border-accent bg-red-50 font-medium text-accent" : "border-line text-mute"}`}>{d}</button>))}</div>

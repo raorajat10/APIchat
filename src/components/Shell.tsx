@@ -11,6 +11,7 @@ const NAV = [
   { href: "/inbox", label: "Inbox", icon: "✉", min: 1 },
   { href: "/leads", label: "Leads", icon: "☰", min: 1 },
   { href: "/campaigns", label: "Campaigns", icon: "➤", min: 2 },
+  { href: "/auto", label: "Auto campaign", icon: "⟳", min: 2 },
   { href: "/visits", label: "Site visits", icon: "⌂", min: 1 },
   { href: "/flow", label: "Auto-reply flow", icon: "⚙", min: 2 },
   { href: "/team", label: "Team", icon: "☺", min: 3 },

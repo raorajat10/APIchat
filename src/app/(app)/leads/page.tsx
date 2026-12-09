@@ -71,7 +71,7 @@ function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: () => v
           <textarea className={inputCls + " h-40 font-mono text-xs"} value={raw} onChange={(e) => setRaw(e.target.value)} placeholder={"9828184131, Ramesh Sharma, Jagatpura"} />
         </Field>
         <Field label="Source"><input className={inputCls} value={source} onChange={(e) => setSource(e.target.value)} placeholder="Jaise: Meta ads Dec, Telecalling" /></Field>
-        <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} /><span>In sab customers ne WhatsApp par message lene ki haan ki hai (opt-in). Bina opt-in ke campaign nahi jayega.</span></label>
+        <label className="flex items-start gap-2 text-sm"><input type="checkbox" className="mt-1" checked={optIn} onChange={(e) => setOptIn(e.target.checked)} /><span>In sab customers ne WhatsApp par message lene ki haan ki hai (opt-in). Sirf record ke liye; campaign bina opt-in ke bhi jaata hai.</span></label>
         <div className="flex items-center gap-3"><Button onClick={go} disabled={busy || !rows.length}>{rows.length} leads import karein</Button><span className="text-sm text-mute">{msg}</span></div>
       </div>
     </Modal>

@@ -3,7 +3,8 @@ name: Campaign scheduler
 # Backup only. The app moves running campaigns on by itself (WhatsApp delivery
 # receipts, open screens, the Start button; see kickCampaigns in src/lib/campaigns.ts).
 # GitHub runs scheduled jobs late and irregularly, so this just catches anything left over.
-# The app enforces opt-in, weekly limit, quiet hours (9 pm to 9 am IST) and the daily cap,
+# The app enforces the weekly limit, quiet hours (9 pm to 9 am IST), the daily cap and creates
+# the daily auto campaign (morning / evening) from the telecallers' sheets,
 # so calling this more often never sends more than the rules allow.
 on:
   schedule:
