@@ -4,6 +4,11 @@ import { JWT } from "google-auth-library";
 // Needs GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY and VISITS_SHEET_ID.
 // The sheet must be shared (Editor) with the service account email.
 
+// The key as pasted from the JSON file: surrounding quotes and literal "\\n" are fine.
+function privateKey(): string {
+  return (process.env.GOOGLE_PRIVATE_KEY || "").trim().replace(/^"|"$/g, "").replace(/\\n/g, "\n");
+}
+
 export function sheetsConfigured(): boolean {
   return !!(process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_PRIVATE_KEY && process.env.VISITS_SHEET_ID);
 }
@@ -13,7 +18,7 @@ export async function appendVisitRow(values: (string | number)[]): Promise<{ ok:
   try {
     const client = new JWT({
       email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-      key: (process.env.GOOGLE_PRIVATE_KEY || "").replace(/\\n/g, "\n"),
+      key: privateKey(),
       scopes: ["https://www.googleapis.com/auth/spreadsheets"],
     });
     const tab = process.env.VISITS_SHEET_TAB || "Visits";
@@ -42,7 +47,7 @@ export async function readTabs(spreadsheetId: string, tabs: string[]): Promise<{
   if (!sheetReaderConfigured()) return { ok: false, error: "Google service account set nahi hai (GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY)." };
   const client = new JWT({
     email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
-    key: (process.env.GOOGLE_PRIVATE_KEY || "").replace(/\n/g, "\n"),
+    key: privateKey(),
     scopes: ["https://www.googleapis.com/auth/spreadsheets.readonly"],
   });
   const base = "https://sheets.googleapis.com/v4/spreadsheets/" + encodeURIComponent(spreadsheetId);
