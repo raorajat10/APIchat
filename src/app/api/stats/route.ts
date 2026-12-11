@@ -20,4 +20,4 @@ export const GET = route(async () => {
   );
   const stages = await q("SELECT stage, count(*)::int AS n FROM contacts GROUP BY stage ORDER BY n DESC");
   return { stats: s, stages };
-});
+}, "agent", { manager: true });

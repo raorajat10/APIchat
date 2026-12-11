@@ -9,7 +9,7 @@ type Ctx<P> = { user: SessionUser; req: Request; params: P; body: Record<string,
 // Roles (owner's rule 11 Dec 2026):
 // - admin: everything.
 // - agent: inbox, dashboard, leads, visits (the default for a route).
-// - manager: ONLY the inbox, leads (view) and site visits (view + status). A route lets a
+// - manager: ONLY the dashboard, inbox, leads (view) and site visits (view + status). A route lets a
 //   manager in only when it says so with { manager: true }. Screens are
 //   limited in components/Shell.tsx.
 
