@@ -290,6 +290,16 @@ async function welcome() {
   await v.text("Hi");
   check("booked customer: no poster", (await lastOut(v.wa)).body === T.handover, (await lastOut(v.wa)).body);
 
+  // Any stage gets the welcome: an old "Visit booked" / "Quote sent" lead too.
+  const o = customer("919800000299");
+  await o.text("Hi");
+  await advance(60 * 24 * 8);
+  await q("UPDATE contacts SET stage = 'Quote sent' WHERE wa_id = $1", [o.wa]);
+  const before = (await botOut(o.wa)).length;
+  await o.text("Hi");
+  const oOut = await botOut(o.wa);
+  check("quote-sent customer: welcome again after 7 days", oOut.length === before + 1 && oOut.at(-1)!.body !== T.handover, oOut.at(-1)?.body);
+
   // STOP, then Hi: nothing.
   const s = customer("919800000203");
   await s.text("STOP");

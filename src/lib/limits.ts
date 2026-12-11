@@ -56,16 +56,6 @@ async function autoSent(contactId: number): Promise<{ day: number; week: number 
   return { day: r?.day ?? 0, week: r?.week ?? 0 };
 }
 
-// Someone from the team wrote to this customer in the last 24 hours.
-async function teamActive(contactId: number): Promise<boolean> {
-  const r = await one<{ n: number }>(
-    `SELECT count(*)::int AS n FROM messages WHERE contact_id = $1 AND direction = 'out' AND sent_by <> 'bot' AND sent_by NOT LIKE 'campaign:%'
-       AND created_at > now() - interval '24 hours'`,
-    [contactId],
-  );
-  return (r?.n ?? 0) > 0;
-}
-
 async function isDoubleTap(contactId: number, msg: WaMessage, seconds: number): Promise<boolean> {
   const key = tapKey(msg);
   if (!key || seconds <= 0) return false;
@@ -131,10 +121,10 @@ export async function botGuard(cfg: FlowConfig, contact: Contact, input: { text:
       if (paused) return skip("not_now");
       // A customer who just writes to us ("Hi") gets our campaign template (poster +
       // "साइट विज़िट बुक करें" / "और जानकारी" / "अभी नहीं") instead of a plain
-      // thank-you. Not while a visit is booked, after an order, or while the team
-      // is chatting.
-      if (L.welcomePer7d > 0 && !active && !["Visit booked", "Quote sent", "Converted"].includes(contact.stage)
-        && (await used(contact.id, ["welcome"], 24 * 7)) < L.welcomePer7d && !(await teamActive(contact.id))) {
+      // thank-you. Every customer gets it, whatever their stage (owner's decision,
+      // 10 Dec 2026); only someone with an upcoming booked visit gets the plain
+      // acknowledgement, so a question about that visit is not answered with a sales poster.
+      if (L.welcomePer7d > 0 && !active && (await used(contact.id, ["welcome"], 24 * 7)) < L.welcomePer7d) {
         return { kind: "reply", action, record: "welcome", reason: "", replies: [welcomeMessage(cfg, contact, ctx)], effects: [{ type: "needs_human" }], ctx };
       }
       if ((await used(contact.id, ["handover", "welcome"], 24)) >= L.handoverPer24h) return skip("handover");
