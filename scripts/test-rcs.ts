@@ -3,6 +3,7 @@
 // RESULT: PASS or RESULT: FAIL.
 process.env.RCS_API_KEY = "test-secret-key-123";
 process.env.RCS_WEBHOOK_SECRET = "hook-secret";
+process.env.RCS_AGENT_ID = "bot-42";
 import { one, q } from "../src/db";
 import { MIGRATIONS } from "../src/db/migrations";
 import { autoTick, getAutoSettings } from "../src/lib/autoCampaign";
@@ -241,7 +242,73 @@ async function main() {
   const afterClick = (await one<{ rcs_status: string }>("SELECT rcs_status FROM campaign_recipients WHERE id = $1", [sentRow!.id]))!.rcs_status;
   check("RCS webhook: delivered, then clicked, never back", afterDel === "delivered" && afterClick === "clicked", { afterDel, afterClick });
 
-  // 12. Switching RCS off again: nothing more goes.
+  // 12. Authkey adapter, with fetch mocked (nothing leaves the machine).
+  setRcsProviderForTests(null);
+  const realFetch = globalThis.fetch;
+  const logs: string[] = [];
+  const realLog = console.log;
+  const realErr = console.error;
+  console.log = (...a: unknown[]) => { logs.push(a.map(String).join(" ")); realLog(...a); };
+  console.error = (...a: unknown[]) => { logs.push(a.map(String).join(" ")); realErr(...a); };
+  let calls: { url: string; body: Record<string, unknown> }[] = [];
+  let reply: (i: number) => { status: number; body: unknown } = (i) => ({ status: 200, body: { status: "success", data: [{ LogID: "L" + i }] } });
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+    const r = reply(calls.length);
+    return new Response(JSON.stringify(r.body), { status: r.status });
+  }) as typeof fetch;
+  await rcs({ enabled: true, mode: "fallback", provider: "authkey", trackingVar: "code", templates: [{ ...TPL, templateNoWhatsApp: "rcs_nowa" }] });
+  const ak = await waScenario("ak");
+  const akWa = await q<{ id: number; wa_id: string }>("SELECT id, wa_id FROM contacts WHERE id = ANY($1::int[]) ORDER BY id", [ak.ids]);
+  const b0 = calls.find((c) => (c.body.messages as { dest: string[] }[])[0].dest[0] === akWa[0].wa_id.slice(2))?.body;
+  const b1 = calls.find((c) => (c.body.messages as { dest: string[] }[])[0].dest[0] === akWa[1].wa_id.slice(2))?.body;
+  check("authkey: one call per WhatsApp failure, to bulkrcs_json.php", calls.length === 2 && calls.every((c) => c.url === "https://console.authkey.io/restapi/bulkrcs_json.php"), calls.map((c) => c.url));
+  check("authkey: body (10-digit dest, authkey + sender from env, 91, no fallback)",
+    !!b0 && b0.authkey === "test-secret-key-123" && b0.sender === "bot-42" && b0.country_code === "91" && b0.version === "1.0" && b0.encrpt === "0" && b0.is_unicode === 0 &&
+    /^\d{10}$/.test((b0.messages as { dest: string[] }[])[0].dest[0]) && !("is_fallback" in b0) && !("fallback_condition" in b0), b0);
+  check("authkey: 131026 lead gets the 'bina WhatsApp' template, other the default", b0?.template_id === "rcs_nowa" && b1?.template_id === "rcs_test", { b0: b0?.template_id, b1: b1?.template_id });
+  const p1 = (b1?.messages as { param: Record<string, string> }[])[0].param;
+  check("authkey: params name + tracking code", p1.name === "Lead" && p1.code === "R" + ak.cid, p1);
+  const akRows = await q<{ rcs_status: string; rcs_message_id: string }>("SELECT rcs_status, rcs_message_id FROM campaign_recipients WHERE campaign_id = $1 AND rcs_status IS NOT NULL ORDER BY id", [ak.cid]);
+  check("authkey: success -> sent, id from the answer", akRows.length === 2 && akRows.every((r) => r.rcs_status === "sent" && /^L\d$/.test(r.rcs_message_id)), akRows);
+  check("authkey: WhatsApp numbers identical to RCS off", JSON.stringify(ak.wa) === JSON.stringify(off.wa), ak.wa);
+
+  calls = [];
+  reply = () => ({ status: 200, body: { status: "failure", code: 400, Message: "Invalid authkey or insufficient balance" } });
+  const akf = await waScenario("akf");
+  const akfRows = await q<{ rcs_status: string; rcs_error: string }>("SELECT rcs_status, rcs_error FROM campaign_recipients WHERE campaign_id = $1 AND rcs_status IS NOT NULL", [akf.cid]);
+  check("authkey failure: failed + code and message", akfRows.length === 2 && akfRows.every((r) => r.rcs_status === "failed" && r.rcs_error === "400: Invalid authkey or insufficient balance"), akfRows);
+  reply = () => ({ status: 200, body: { status: "failure", code: 425, desc: "No sender" } });
+  calls = [];
+  const akg = await waScenario("akg");
+  check("authkey failure 425: desc used", (await q<{ rcs_error: string }>("SELECT rcs_error FROM campaign_recipients WHERE campaign_id = $1 AND rcs_status = 'failed'", [akg.cid])).every((r) => r.rcs_error === "425: No sender"));
+  check("authkey failure: WhatsApp numbers identical to RCS off", JSON.stringify(akf.wa) === JSON.stringify(off.wa) && JSON.stringify(akg.wa) === JSON.stringify(off.wa), akf.wa);
+
+  // Authkey never answers: the fetch is cut at 4 s, WhatsApp untouched.
+  globalThis.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
+    new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("The operation was aborted due to timeout"))))) as typeof fetch;
+  const t1 = Date.now();
+  const akt = await waScenario("akt");
+  check("authkey timeout: WhatsApp numbers identical to RCS off", JSON.stringify(akt.wa) === JSON.stringify(off.wa), akt.wa);
+  check("authkey timeout: each RCS tick within 5.5 s", Date.now() - t1 < 2 * 5500 + 3000 && akt.rcs.every((r) => r.note !== "error"), { took: Date.now() - t1, rcs: akt.rcs });
+  check("authkey timeout: rows failed or left for later, none stuck", (await q<{ rcs_status: string | null }>("SELECT rcs_status FROM campaign_recipients WHERE campaign_id = $1", [akt.cid])).every((r) => r.rcs_status !== "queued"));
+  globalThis.fetch = realFetch;
+  console.log = realLog;
+  console.error = realErr;
+  check("authkey: the key never appears in any log line", logs.length > 0 && !logs.some((l) => l.includes("test-secret-key-123")), logs.filter((l) => l.includes("test-secret")));
+  check("authkey: request is logged with authkey hidden", logs.some((l) => l.includes("[rcs authkey]") && l.includes('"authkey":"***"')), logs.slice(0, 3));
+
+  // Authkey webhook: token in the URL, Mobile / Status / Log ID.
+  const akMobile = akWa[1].wa_id.slice(2);
+  const get = (qs: string) => rcsWebhook(new Request("http://x/api/webhooks/rcs?" + qs, { method: "GET" }));
+  check("webhook: no / wrong token 401", (await get(`Mobile=${akMobile}&Status=Delivered`)).status === 401 && (await get(`token=bad&Status=Delivered`)).status === 401);
+  await get(`token=hook-secret&Mobile=${akMobile}&Status=Delivered&Log%20ID=L2&Time=2026-06-10`);
+  const viaGet = (await one<{ rcs_status: string }>("SELECT rcs_status FROM campaign_recipients WHERE campaign_id = $1 AND rcs_message_id = 'L2'", [ak.cid]))?.rcs_status;
+  await rcsWebhook(new Request("http://x/api/webhooks/rcs?token=hook-secret", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ Mobile: akMobile, Status: "Clicked", "Log ID": "unknown-id" }) }));
+  const viaPost = (await one<{ rcs_status: string }>("SELECT rcs_status FROM campaign_recipients WHERE campaign_id = $1 AND rcs_message_id = 'L2'", [ak.cid]))?.rcs_status;
+  check("webhook GET (Log ID) delivered, POST by mobile clicked", viaGet === "delivered" && viaPost === "clicked", { viaGet, viaPost });
+
+  // 13. Switching RCS off again: nothing more goes.
   await rcs({ enabled: false });
   check("switched off again: tick says off", (await rcsTickSafe(NOON)).note === "off");
 

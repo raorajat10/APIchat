@@ -3,7 +3,7 @@ import { ApiError, route, str } from "@/lib/api";
 import { getAutoSettings } from "@/lib/autoCampaign";
 import { logEvent } from "@/lib/messaging";
 import { RcsMode, RcsSettings, getRcsSettings, rcsConfigured } from "@/lib/rcs";
-import { getSetting, setSetting } from "@/lib/settings";
+import { appUrl, getSetting, setSetting } from "@/lib/settings";
 
 // RCS settings (manager and admin). Secrets are never here: only whether the
 // env has them (configured: true / false).
@@ -13,7 +13,7 @@ export const GET = route(async () => {
   const auto = await getAutoSettings();
   const recent = await q<{ name: string }>("SELECT DISTINCT template_name AS name FROM campaigns WHERE created_at > now() - interval '60 days' ORDER BY 1");
   const whatsappTemplates = [...new Set([...auto.templates.map((t) => t.name), ...recent.map((r) => r.name)])].filter(Boolean);
-  return { settings, whatsappTemplates, configured: rcsConfigured() };
+  return { settings, whatsappTemplates, configured: rcsConfigured(), appUrl: appUrl() };
 }, "admin", { manager: true });
 
 const https = (v: string) => /^https:\/\/\S+$/.test(v);
@@ -25,6 +25,16 @@ export const PUT = route(async ({ body, user }) => {
   if ("abTest" in body) next.abTest = !!body.abTest;
   if ("auto" in body) next.auto = !!body.auto;
   if ("eveningWhatsappOff" in body) next.eveningWhatsappOff = !!body.eveningWhatsappOff;
+  if ("provider" in body) {
+    const p = String(body.provider);
+    if (!["none", "authkey"].includes(p)) throw new ApiError(400, "Provider galat hai.");
+    next.provider = p as RcsSettings["provider"];
+  }
+  if ("trackingVar" in body) {
+    const v = str(body.trackingVar, 40);
+    if (v && !/^[A-Za-z0-9_]+$/.test(v)) throw new ApiError(400, "Tracking variable ka naam sirf a-z, 0-9, _ ho sakta hai.");
+    next.trackingVar = v;
+  }
   if ("mode" in body) {
     const m = String(body.mode);
     if (!["fallback", "evening", "both"].includes(m)) throw new ApiError(400, "Mode galat hai.");
@@ -48,7 +58,14 @@ export const PUT = route(async ({ body, user }) => {
   if ("templates" in body) {
     const list = Array.isArray(body.templates) ? (body.templates as Record<string, unknown>[]) : [];
     next.templates = list
-      .map((t) => ({ whatsappTemplate: str(t.whatsappTemplate, 120).toLowerCase(), rcsTemplateId: str(t.rcsTemplateId, 120), wideImageUrl: str(t.wideImageUrl, 500), text: str(t.text, 1000) }))
+      .map((t) => ({
+        whatsappTemplate: str(t.whatsappTemplate, 120).toLowerCase(),
+        rcsTemplateId: str(t.rcsTemplateId, 120),
+        templateNoWhatsApp: str(t.templateNoWhatsApp, 120),
+        templateWebsiteFirst: str(t.templateWebsiteFirst, 120),
+        wideImageUrl: str(t.wideImageUrl, 500),
+        text: str(t.text, 1000),
+      }))
       .filter((t) => t.whatsappTemplate)
       .slice(0, 50);
     for (const t of next.templates) {

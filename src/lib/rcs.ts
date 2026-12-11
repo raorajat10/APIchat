@@ -17,18 +17,29 @@ import { appUrl, getSetting } from "./settings";
 //   never into the database, the UI, a log line or an API response.
 
 export type RcsButton = { label: string; type: "url" | "call"; value: string };
-export type RcsMessage = { templateId: string; imageUrl: string; text: string; buttons: RcsButton[] };
-export type RcsSendResult = { ok: true; id: string } | { ok: false; error: string };
+// params: template variables (Authkey: poster, text and buttons live in the
+// template on the provider's panel; only the template name and variables go).
+export type RcsMessage = { templateId: string; imageUrl: string; text: string; buttons: RcsButton[]; params: Record<string, string> };
+// raw: the provider's answer with secrets removed (for the "Test bhejein" button).
+export type RcsSendResult = { ok: true; id: string; raw?: string } | { ok: false; error: string; raw?: string };
 export interface RcsProvider {
   send(to: string, msg: RcsMessage): Promise<RcsSendResult>;
   capability?(to: string): Promise<boolean>;
 }
 
 export type RcsMode = "fallback" | "evening" | "both";
-export type RcsTemplate = { whatsappTemplate: string; rcsTemplateId: string; wideImageUrl: string; text: string };
+export type RcsProviderName = "none" | "authkey";
+// rcsTemplateId: the default RCS template (Authkey: the template's name in its panel).
+// Buttons are part of the template there, so the button rules use other templates:
+// templateNoWhatsApp (WhatsApp said 131026: no WhatsApp button) and
+// templateWebsiteFirst (A/B group B). Empty = the default one.
+export type RcsTemplate = { whatsappTemplate: string; rcsTemplateId: string; templateNoWhatsApp?: string; templateWebsiteFirst?: string; wideImageUrl: string; text: string };
 export type RcsSettings = {
   enabled: boolean;
-  provider: "none";
+  provider: RcsProviderName;
+  // Template variable that carries the campaign code "R<id>" (e.g. for a link
+  // in the template). Empty = not sent; the lead is then known by the template.
+  trackingVar: string;
   // fallback: only recipients whose WhatsApp message failed;
   // evening: also every lead of the auto campaign's evening slot;
   // both: every recipient WhatsApp was tried for.
@@ -51,6 +62,7 @@ export type RcsSettings = {
 export const DEFAULT_RCS: RcsSettings = {
   enabled: false,
   provider: "none",
+  trackingVar: "",
   mode: "fallback",
   eveningWhatsappOff: false,
   auto: false,
@@ -67,14 +79,14 @@ export const EVENING_OFF = "Shaam ka WhatsApp band (sirf RCS)";
 
 export async function getRcsSettings(): Promise<RcsSettings> {
   const saved = await getSetting<Partial<RcsSettings>>("rcs", {});
-  return { ...DEFAULT_RCS, ...saved, provider: "none", templates: Array.isArray(saved.templates) ? saved.templates : [] };
+  return { ...DEFAULT_RCS, ...saved, provider: saved.provider === "authkey" ? "authkey" : "none", templates: Array.isArray(saved.templates) ? saved.templates : [] };
 }
 
 export const rcsConfigured = () => !!(process.env.RCS_API_KEY && process.env.RCS_AGENT_ID);
 
 // Removes any secret from text that may end up in the database or a log.
-export function scrub(text: string): string {
-  let s = String(text).slice(0, 300);
+export function scrub(text: string, max = 300): string {
+  let s = String(text).slice(0, max);
   for (const k of ["RCS_API_KEY", "RCS_AGENT_ID", "RCS_WEBHOOK_SECRET"]) {
     const v = process.env[k];
     if (v && v.length >= 4) s = s.split(v).join("***");
@@ -88,7 +100,7 @@ const mask = (to: string) => to.slice(0, 5) + "*****" + to.slice(-2);
 export const dryRunProvider: RcsProvider = {
   async send(to, msg) {
     console.log(`[rcs dry-run] ${mask(to)} ${msg.templateId}: ${msg.buttons.map((b) => b.label).join(" | ")}`);
-    return { ok: true, id: "rcs-dryrun." + crypto.randomUUID() };
+    return { ok: true, id: "rcs-dryrun." + crypto.randomUUID(), raw: "dry-run: kuch nahi bheja" };
   },
 };
 
@@ -97,12 +109,84 @@ let testProvider: RcsProvider | null = null;
 export function setRcsProviderForTests(p: RcsProvider | null) {
   testProvider = p;
 }
-function providerFor(s: RcsSettings): RcsProvider {
+export function providerFor(s: Pick<RcsSettings, "provider">): RcsProvider {
   if (testProvider) return testProvider;
-  // A real aggregator is added here once chosen (s.provider !== "none").
-  void s;
+  if (s.provider === "authkey") return authkeyProvider;
   return dryRunProvider;
 }
+
+// ---- Authkey (console.authkey.io) -------------------------------------------
+// POST bulkrcs_json.php. authkey = RCS_API_KEY, sender (Bot ID) = RCS_AGENT_ID,
+// dest = 10-digit Indian number without 91. No SMS / WhatsApp fallback.
+// The success shape is not fully documented: the first answers are logged
+// (secrets removed) so the id field can be confirmed; the id is looked up
+// under the likely names.
+export const AUTHKEY_URL = "https://console.authkey.io/restapi/bulkrcs_json.php";
+let authkeyLogged = 0;
+
+export function authkeyBody(to: string, msg: RcsMessage): Record<string, unknown> {
+  const digits = to.replace(/\D/g, "");
+  const dest = digits.length === 12 && digits.startsWith("91") ? digits.slice(2) : digits;
+  return {
+    version: "1.0",
+    authkey: process.env.RCS_API_KEY ?? "",
+    encrpt: "0",
+    template_id: msg.templateId,
+    country_code: "91",
+    is_unicode: 0,
+    sender: process.env.RCS_AGENT_ID ?? "",
+    messages: [{ dest: [dest], param: msg.params }],
+  };
+}
+
+// The body as it may be logged: authkey hidden.
+export const authkeyBodyForLog = (b: Record<string, unknown>) => JSON.stringify({ ...b, authkey: "***" });
+
+function findId(v: unknown, depth = 0): string | null {
+  if (!v || typeof v !== "object" || depth > 4) return null;
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+    if (/^(log_?id|logid|message_?id|msg_?id|id|request_?id)$/i.test(k.replace(/\s/g, "")) && (typeof x === "string" || typeof x === "number") && String(x)) return String(x);
+  }
+  for (const x of Object.values(v as Record<string, unknown>)) {
+    const id = findId(x, depth + 1);
+    if (id) return id;
+  }
+  return null;
+}
+
+export const authkeyProvider: RcsProvider = {
+  async send(to, msg) {
+    if (!rcsConfigured()) return { ok: false, error: "RCS_API_KEY / RCS_AGENT_ID Vercel mein set nahi hain" };
+    const body = authkeyBody(to, msg);
+    let text = "";
+    let httpStatus = 0;
+    try {
+      const res = await fetch(AUTHKEY_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(RCS_LIMITS.callMs) });
+      httpStatus = res.status;
+      text = await res.text();
+    } catch (e) {
+      return { ok: false, error: scrub(e instanceof Error ? e.message : String(e)) };
+    }
+    const raw = scrub(text, 2000);
+    if (authkeyLogged < 5) {
+      authkeyLogged++;
+      console.log(`[rcs authkey] request ${scrub(authkeyBodyForLog(body), 1000).replace(/"dest":\["\d+"\]/g, '"dest":["**********"]')} -> HTTP ${httpStatus} ${raw}`);
+    }
+    let data: Record<string, unknown> | null = null;
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = null;
+    }
+    const status = String(data?.status ?? data?.Status ?? "").toLowerCase();
+    if (!data || httpStatus >= 400 || status === "failure" || status === "error") {
+      const code = data?.code ?? data?.Code ?? httpStatus;
+      const why = data?.desc ?? data?.Message ?? data?.message ?? (data ? "failure" : "jawab JSON nahi hai");
+      return { ok: false, error: scrub(`${code}: ${String(why)}`), raw };
+    }
+    return { ok: true, id: findId(data) ?? "authkey." + crypto.randomUUID(), raw };
+  },
+};
 
 function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -153,6 +237,13 @@ export function rcsButtons(s: Pick<RcsSettings, "whatsappLink" | "callNumber" | 
   let list: (RcsButton | null)[] = opts.noWhatsapp ? [callBtn, webBtn] : [visitBtn, callBtn, webBtn];
   if (!opts.noWhatsapp && opts.group === "B") list = [webBtn, callBtn, visitBtn];
   return list.filter((b): b is RcsButton => !!b);
+}
+
+// Which RCS template carries the right buttons for this recipient.
+export function pickTemplate(t: RcsTemplate, o: { noWhatsapp?: boolean; group?: string | null }): string {
+  if (o.noWhatsapp) return t.templateNoWhatsApp?.trim() || t.rcsTemplateId;
+  if (o.group === "B") return t.templateWebsiteFirst?.trim() || t.rcsTemplateId;
+  return t.rcsTemplateId;
 }
 
 // ---- Tick ---------------------------------------------------------------------
@@ -259,11 +350,15 @@ export async function rcsTick(now: Date = new Date()): Promise<RcsTickResult> {
       }
       const group = s.abTest ? (r.contact_id % 2 === 0 ? "A" : "B") : null;
       const first = (d.name || d.profile_name || "").split(" ")[0] || "जी";
+      const noWhatsapp = isNotOnWhatsapp(d.error, d.wa_error);
+      const params: Record<string, string> = { name: first };
+      if (s.trackingVar) params[s.trackingVar] = "R" + r.campaign_id;
       const msg: RcsMessage = {
-        templateId: tpl.rcsTemplateId,
-        imageUrl: tpl.wideImageUrl.startsWith("/") ? appUrl() + tpl.wideImageUrl : tpl.wideImageUrl,
-        text: tpl.text.replace(/\{name\}/g, first),
-        buttons: rcsButtons(s, r.campaign_id, { noWhatsapp: isNotOnWhatsapp(d.error, d.wa_error), group }),
+        templateId: pickTemplate(tpl, { noWhatsapp, group }),
+        imageUrl: (tpl.wideImageUrl ?? "").startsWith("/") ? appUrl() + tpl.wideImageUrl : tpl.wideImageUrl ?? "",
+        text: (tpl.text ?? "").replace(/\{name\}/g, first),
+        buttons: rcsButtons(s, r.campaign_id, { noWhatsapp, group }),
+        params,
       };
       const to = "+" + d.wa_id;
       let res: RcsSendResult;
