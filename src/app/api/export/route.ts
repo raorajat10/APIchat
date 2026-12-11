@@ -14,7 +14,9 @@ const QUERIES: Record<string, string> = {
           FROM visits v JOIN contacts c ON c.id = v.contact_id LEFT JOIN users u ON u.id = v.assigned_to ORDER BY v.visit_date DESC, v.id DESC`,
   campaigns: `SELECT ca.name AS "Campaign", ca.template_name AS "Template", COALESCE(NULLIF(c.name, ''), c.profile_name) AS "Customer", '+' || c.wa_id AS "Mobile",
             r.status AS "Status", r.error AS "Error", to_char(r.sent_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH24:MI') AS "Sent at",
-            CASE WHEN EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = c.id AND m.direction = 'in' AND m.created_at > r.sent_at) THEN 'Yes' ELSE 'No' END AS "Replied"
+            CASE WHEN EXISTS (SELECT 1 FROM messages m WHERE m.contact_id = c.id AND m.direction = 'in' AND m.created_at > r.sent_at) THEN 'Yes' ELSE 'No' END AS "Replied",
+            COALESCE(r.rcs_status, '') AS "RCS status", COALESCE(r.rcs_error, '') AS "RCS error", COALESCE(r.rcs_group, '') AS "RCS group",
+            COALESCE(to_char(r.rcs_sent_at AT TIME ZONE 'Asia/Kolkata', 'DD/MM/YYYY HH24:MI'), '') AS "RCS sent at"
           FROM campaign_recipients r JOIN campaigns ca ON ca.id = r.campaign_id JOIN contacts c ON c.id = r.contact_id ORDER BY ca.id DESC, r.id`,
 };
 

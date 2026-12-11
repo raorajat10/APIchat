@@ -1,4 +1,5 @@
 import { one } from "@/db";
+import { rcsConfigured } from "@/lib/rcs";
 import { sheetsConfigured } from "@/lib/sheets";
 import { isDryRun } from "@/lib/whatsapp";
 
@@ -16,6 +17,7 @@ export async function GET() {
       sheet: sheetsConfigured(),
       scheduler_secret: !!process.env.CRON_SECRET,
       webhook_secret: !!process.env.WHATSAPP_APP_SECRET,
+      rcs_configured: rcsConfigured(),
     });
   } catch {
     return Response.json({ ok: false, database: "down" }, { status: 503 });

@@ -196,4 +196,22 @@ ALTER TABLE auto_runs ENABLE ROW LEVEL SECURITY;
 CREATE INDEX messages_in_idx ON messages (contact_id, created_at) WHERE direction = 'in';
 `,
   },
+  {
+    // RCS: a second channel that runs after WhatsApp and never touches its
+    // columns. Only new, nullable / defaulted columns; safe to run twice.
+    // campaigns.rcs: "RCS par bhi bhejein" ticked for this campaign.
+    // rcs_status: NULL (not for RCS) / queued / sent / delivered / clicked / failed / skipped.
+    id: 8,
+    sql: `
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS rcs BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS rcs_status TEXT;
+ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS rcs_error TEXT;
+ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS rcs_sent_at TIMESTAMPTZ;
+ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS rcs_group TEXT;
+ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS rcs_message_id TEXT;
+ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS rcs_claimed_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS campaign_recipients_rcs_msg_idx ON campaign_recipients (rcs_message_id) WHERE rcs_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS campaign_recipients_rcs_sent_idx ON campaign_recipients (contact_id, rcs_sent_at) WHERE rcs_sent_at IS NOT NULL;
+`,
+  },
 ];

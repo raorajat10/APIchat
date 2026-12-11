@@ -35,6 +35,10 @@ export type AutoSettings = {
   language: string;
   sheets: SheetSource[];
   templates: AutoTemplate[]; // in pairs: [0,1] day 1, [2,3] day 2, ...
+  // Written only by /api/rcs: RCS is on in "evening" mode with "shaam ka
+  // WhatsApp band" ticked. Then the evening run sends no WhatsApp (RCS only).
+  // Missing / false = the evening WhatsApp goes exactly as before.
+  rcsEveningOnly?: boolean;
 };
 
 export const DEFAULT_AUTO: AutoSettings = {
@@ -137,12 +141,26 @@ export async function pickLeads(s: AutoSettings, limit = s.perDay): Promise<numb
   return rows.map((r) => r.id);
 }
 
-async function makeCampaign(name: string, t: AutoTemplate, language: string, ids: number[]): Promise<number> {
+async function makeCampaign(name: string, t: AutoTemplate, language: string, ids: number[], whatsappOff = false): Promise<number> {
+  if (whatsappOff) return makeRcsOnlyCampaign(name, t, language, ids);
   const c = await one<{ id: number }>(
     "INSERT INTO campaigns (name, template_name, template_language, header_image_url, status) VALUES ($1, $2, $3, $4, 'running') RETURNING id",
     [name, t.name, language, imageUrl(t.image)],
   );
   await q("INSERT INTO campaign_recipients (campaign_id, contact_id) SELECT $1, unnest($2::int[]) ON CONFLICT DO NOTHING", [c!.id, ids]);
+  return c!.id;
+}
+
+// Evening WhatsApp switched off for RCS: the campaign is created already
+// 'done' and every lead 'skipped' with EVENING_OFF, so campaignTick never
+// sends it; the RCS tick picks these rows up.
+async function makeRcsOnlyCampaign(name: string, t: AutoTemplate, language: string, ids: number[]): Promise<number> {
+  const { EVENING_OFF } = await import("./rcs");
+  const c = await one<{ id: number }>(
+    "INSERT INTO campaigns (name, template_name, template_language, header_image_url, status) VALUES ($1, $2, $3, $4, 'done') RETURNING id",
+    [name + " (sirf RCS)", t.name, language, imageUrl(t.image)],
+  );
+  await q("INSERT INTO campaign_recipients (campaign_id, contact_id, status, error) SELECT $1, unnest($2::int[]), 'skipped', $3 ON CONFLICT DO NOTHING", [c!.id, ids, EVENING_OFF]);
   return c!.id;
 }
 
@@ -191,7 +209,7 @@ export async function autoTick(now: Date = new Date(), opts: { sync?: boolean } 
     const amTemplate = (await one<{ name: string }>("SELECT c.template_name AS name FROM auto_runs r JOIN campaigns c ON c.id = r.campaign_id WHERE r.day = $1 AND r.slot = 'morning'", [day]))?.name;
     const i = s.templates.findIndex((t) => t.name === amTemplate);
     const b = s.templates[i >= 0 ? (i % 2 === 0 ? i + 1 : i - 1) : 1] ?? s.templates[0];
-    const cid = ids.length ? await makeCampaign(`Auto ${label} shaam · ${b.name}`, b, s.language, ids) : null;
+    const cid = ids.length ? await makeCampaign(`Auto ${label} shaam · ${b.name}`, b, s.language, ids, s.rcsEveningOnly === true) : null;
     await q("UPDATE auto_runs SET campaign_id = $3, contact_ids = $4, note = $5 WHERE day = $1 AND slot = $2", [day, "evening", cid, ids, ids.length ? "" : "Subah ke sab leads ne book / mana kar diya"]);
     await logEvent(null, "auto_campaign", { day, slot: "evening", picked: ids.length, template: b.name });
     return { ran: "evening", picked: ids.length };

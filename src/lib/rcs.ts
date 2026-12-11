@@ -1,0 +1,313 @@
+import { one, q } from "@/db";
+import { appUrl, getSetting } from "./settings";
+
+// RCS: a second channel next to WhatsApp. The RCS aggregator is not chosen
+// yet, so every provider sits behind RcsProvider; today only the dry-run one
+// exists (logs, sends nothing).
+//
+// WhatsApp must never notice RCS (owner's rule, 11 Dec 2026):
+// - RCS is OFF by default. campaignTick() and autoTick() do not read or call
+//   anything RCS. rcsTick() runs AFTER the WhatsApp tick, from the cron route,
+//   inside rcsTickSafe(), which never throws.
+// - RCS state lives only in new columns (campaigns.rcs, campaign_recipients.rcs_*).
+//   No row in `messages`, so the WhatsApp daily cap, weekly limit, bot limits
+//   and sent / delivered / failed counts never include RCS.
+// - One tick: at most 5 seconds and 20 messages; 4 seconds per provider call.
+// - Secrets (RCS_API_KEY, RCS_AGENT_ID, RCS_WEBHOOK_SECRET) come from env only,
+//   never into the database, the UI, a log line or an API response.
+
+export type RcsButton = { label: string; type: "url" | "call"; value: string };
+export type RcsMessage = { templateId: string; imageUrl: string; text: string; buttons: RcsButton[] };
+export type RcsSendResult = { ok: true; id: string } | { ok: false; error: string };
+export interface RcsProvider {
+  send(to: string, msg: RcsMessage): Promise<RcsSendResult>;
+  capability?(to: string): Promise<boolean>;
+}
+
+export type RcsMode = "fallback" | "evening" | "both";
+export type RcsTemplate = { whatsappTemplate: string; rcsTemplateId: string; wideImageUrl: string; text: string };
+export type RcsSettings = {
+  enabled: boolean;
+  provider: "none";
+  // fallback: only recipients whose WhatsApp message failed;
+  // evening: also every lead of the auto campaign's evening slot;
+  // both: every recipient WhatsApp was tried for.
+  mode: RcsMode;
+  // Evening mode only: the auto campaign's evening WhatsApp is not sent (RCS only).
+  // Mirrored into the auto_campaign settings as `rcsEveningOnly` (see /api/rcs).
+  eveningWhatsappOff: boolean;
+  // RCS for the daily auto campaign too (the tick on the Auto campaign page).
+  auto: boolean;
+  whatsappLink: string;
+  callNumber: string;
+  websiteUrl: string;
+  abTest: boolean;
+  templates: RcsTemplate[];
+  // When RCS was switched on or its mode changed (ISO time). Only WhatsApp
+  // messages after this get RCS, so a change never mails earlier campaigns.
+  since?: string;
+};
+
+export const DEFAULT_RCS: RcsSettings = {
+  enabled: false,
+  provider: "none",
+  mode: "fallback",
+  eveningWhatsappOff: false,
+  auto: false,
+  whatsappLink: "https://wa.me/918233555060?text=Namaste%2C%20mujhe%20solar%20ke%20baare%20mein%20jaankari%20chahiye",
+  callNumber: "",
+  websiteUrl: "https://sarvatraenergy.com/",
+  abTest: false,
+  templates: [],
+};
+
+export const RCS_LIMITS = { perTick: 20, tickMs: 5000, callMs: 4000, quietStartHour: 21, quietEndHour: 9, maxAgeHours: 48 };
+// Marks the evening auto campaign's recipients whose WhatsApp was switched off for RCS.
+export const EVENING_OFF = "Shaam ka WhatsApp band (sirf RCS)";
+
+export async function getRcsSettings(): Promise<RcsSettings> {
+  const saved = await getSetting<Partial<RcsSettings>>("rcs", {});
+  return { ...DEFAULT_RCS, ...saved, provider: "none", templates: Array.isArray(saved.templates) ? saved.templates : [] };
+}
+
+export const rcsConfigured = () => !!(process.env.RCS_API_KEY && process.env.RCS_AGENT_ID);
+
+// Removes any secret from text that may end up in the database or a log.
+export function scrub(text: string): string {
+  let s = String(text).slice(0, 300);
+  for (const k of ["RCS_API_KEY", "RCS_AGENT_ID", "RCS_WEBHOOK_SECRET"]) {
+    const v = process.env[k];
+    if (v && v.length >= 4) s = s.split(v).join("***");
+  }
+  return s;
+}
+
+const mask = (to: string) => to.slice(0, 5) + "*****" + to.slice(-2);
+
+// Sends nothing; logs the masked number and the buttons, returns a fake id.
+export const dryRunProvider: RcsProvider = {
+  async send(to, msg) {
+    console.log(`[rcs dry-run] ${mask(to)} ${msg.templateId}: ${msg.buttons.map((b) => b.label).join(" | ")}`);
+    return { ok: true, id: "rcs-dryrun." + crypto.randomUUID() };
+  },
+};
+
+let testProvider: RcsProvider | null = null;
+// Tests only: put a fake provider in place (null = back to normal).
+export function setRcsProviderForTests(p: RcsProvider | null) {
+  testProvider = p;
+}
+function providerFor(s: RcsSettings): RcsProvider {
+  if (testProvider) return testProvider;
+  // A real aggregator is added here once chosen (s.provider !== "none").
+  void s;
+  return dryRunProvider;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const t = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`RCS provider timeout (${ms} ms)`)), ms);
+  });
+  return Promise.race([p, t]).finally(() => clearTimeout(timer));
+}
+
+// ---- Buttons ----------------------------------------------------------------
+
+export const LABELS = { visit: "फ्री साइट विज़िट बुक करें", call: "कॉल करें", web: "वेबसाइट देखें" };
+
+// wa.me link whose prefilled text ends in " (R<campaignId>)", so the reply tells
+// us which RCS campaign brought the customer.
+export function trackedWhatsappLink(link: string, campaignId: number): string {
+  const u = new URL(link);
+  const text = u.searchParams.get("text") ?? "";
+  u.searchParams.delete("text");
+  const base = u.toString();
+  return base + (base.includes("?") ? "&" : "?") + "text=" + encodeURIComponent(`${text} (R${campaignId})`.trim());
+}
+
+export function trackedWebsite(link: string, campaignId: number): string {
+  const u = new URL(link);
+  u.searchParams.set("utm_source", "rcs");
+  u.searchParams.set("utm_campaign", "r" + campaignId);
+  return u.toString();
+}
+
+// The buttons for one recipient. noWhatsapp: WhatsApp said the number is not
+// on WhatsApp (131026), so no WhatsApp button. Group B of the A/B test gets
+// buttons 1 and 3 swapped (website first).
+export function rcsButtons(s: Pick<RcsSettings, "whatsappLink" | "callNumber" | "websiteUrl">, campaignId: number, opts: { noWhatsapp?: boolean; group?: string | null } = {}): RcsButton[] {
+  const safe = (f: () => string) => {
+    try {
+      return f();
+    } catch {
+      return "";
+    }
+  };
+  const wa = opts.noWhatsapp || !s.whatsappLink ? "" : safe(() => trackedWhatsappLink(s.whatsappLink, campaignId));
+  const web = s.websiteUrl ? safe(() => trackedWebsite(s.websiteUrl, campaignId)) : "";
+  const digits = s.callNumber.replace(/[^\d+]/g, "");
+  const visitBtn: RcsButton | null = wa ? { label: LABELS.visit, type: "url", value: wa } : null;
+  const callBtn: RcsButton | null = digits ? { label: LABELS.call, type: "call", value: "tel:" + digits } : null;
+  const webBtn: RcsButton | null = web ? { label: LABELS.web, type: "url", value: web } : null;
+  let list: (RcsButton | null)[] = opts.noWhatsapp ? [callBtn, webBtn] : [visitBtn, callBtn, webBtn];
+  if (!opts.noWhatsapp && opts.group === "B") list = [webBtn, callBtn, visitBtn];
+  return list.filter((b): b is RcsButton => !!b);
+}
+
+// ---- Tick ---------------------------------------------------------------------
+
+export type RcsTickResult = { sent: number; failed: number; skipped: number; note?: string };
+
+const istHour = (now: Date) => new Date(now.getTime() + 19800000).getUTCHours();
+const isNotOnWhatsapp = (...errs: (string | null | undefined)[]) => errs.some((e) => /^\s*131026\b/.test(e ?? ""));
+
+// Never throws: an RCS problem must not fail the cron route or WhatsApp.
+export async function rcsTickSafe(now: Date = new Date()): Promise<RcsTickResult> {
+  try {
+    return await rcsTick(now);
+  } catch (e) {
+    console.error("rcs tick failed:", scrub(e instanceof Error ? e.message : String(e)));
+    return { sent: 0, failed: 0, skipped: 0, note: "error" };
+  }
+}
+
+export async function rcsTick(now: Date = new Date()): Promise<RcsTickResult> {
+  const out: RcsTickResult = { sent: 0, failed: 0, skipped: 0 };
+  const s = await getRcsSettings();
+  if (!s.enabled) return { ...out, note: "off" };
+  const h = istHour(now);
+  if (h >= RCS_LIMITS.quietStartHour || h < RCS_LIMITS.quietEndHour) return { ...out, note: "quiet hours" };
+  const started = Date.now();
+  const left = () => RCS_LIMITS.tickMs - (Date.now() - started);
+
+  // A tick that died half-way leaves rows 'queued'; free them after 10 minutes.
+  await q("UPDATE campaign_recipients SET rcs_status = NULL, rcs_claimed_at = NULL WHERE rcs_status = 'queued' AND rcs_claimed_at < now() - interval '10 minutes'");
+
+  // Which recipients get RCS. Only campaigns with RCS ticked (or the auto
+  // campaign when its tick is on), only after WhatsApp was tried, and only
+  // for the last 48 hours, so switching RCS on never mails old campaigns.
+  const since = s.since && !Number.isNaN(Date.parse(s.since)) ? s.since : "1970-01-01T00:00:00Z";
+  const params: unknown[] = [s.auto, String(RCS_LIMITS.maxAgeHours), since];
+  const rcsCampaign = `(ca.rcs OR ($1::boolean AND EXISTS (SELECT 1 FROM auto_runs ar WHERE ar.campaign_id = ca.id)))`;
+  const eveningAuto = `($1::boolean AND EXISTS (SELECT 1 FROM auto_runs ar WHERE ar.campaign_id = ca.id AND ar.slot = 'evening'))`;
+  const tried = `r.status IN ('sent', 'delivered', 'read', 'failed')`;
+  const who =
+    s.mode === "both" ? `${rcsCampaign} AND ${tried}`
+    : s.mode === "evening" ? `((${rcsCampaign} AND r.status = 'failed') OR (${eveningAuto} AND (${tried} OR r.error = $${params.push(EVENING_OFF)})))`
+    : `${rcsCampaign} AND r.status = 'failed'`;
+  const batch = await q<{ id: number; campaign_id: number; contact_id: number }>(
+    `UPDATE campaign_recipients SET rcs_status = 'queued', rcs_claimed_at = now() WHERE id IN (
+       SELECT r.id FROM campaign_recipients r JOIN campaigns ca ON ca.id = r.campaign_id
+       WHERE r.rcs_status IS NULL AND ${who}
+         AND COALESCE(r.sent_at, ca.created_at) > GREATEST(now() - ($2 || ' hours')::interval, $3::timestamptz)
+       ORDER BY r.id LIMIT ${RCS_LIMITS.perTick} FOR UPDATE OF r SKIP LOCKED
+     ) RETURNING id, campaign_id, contact_id`,
+    params,
+  );
+  if (!batch.length) return out;
+  batch.sort((a, b) => a.id - b.id);
+
+  const provider = providerFor(s);
+  const templates = new Map(s.templates.map((t) => [t.whatsappTemplate, t]));
+  const release = (ids: number[]) => (ids.length ? q("UPDATE campaign_recipients SET rcs_status = NULL, rcs_claimed_at = NULL WHERE id = ANY($1::int[]) AND rcs_status = 'queued'", [ids]) : null);
+  const finish = (id: number, status: string, error: string, extra: { sent?: boolean; messageId?: string; group?: string | null } = {}) =>
+    q(
+      `UPDATE campaign_recipients SET rcs_status = $2, rcs_error = $3, rcs_claimed_at = NULL, rcs_group = $4, rcs_message_id = $5,
+         rcs_sent_at = CASE WHEN $6::boolean THEN now() ELSE rcs_sent_at END WHERE id = $1`,
+      [id, status, scrub(error), extra.group ?? null, extra.messageId ?? null, !!extra.sent],
+    );
+
+  for (let i = 0; i < batch.length; i++) {
+    const r = batch[i];
+    // Keep inside the 5 seconds: what is left goes in the next tick.
+    if (left() < 500) {
+      await release(batch.slice(i).map((x) => x.id));
+      out.note = "time budget";
+      break;
+    }
+    try {
+      const d = await one<{ wa_id: string; name: string; profile_name: string; stage: string; template_name: string; error: string; wa_error: string | null; today: number }>(
+        `SELECT c.wa_id, c.name, c.profile_name, c.stage, ca.template_name, r.error, m.error AS wa_error,
+           (SELECT count(*)::int FROM campaign_recipients x WHERE x.contact_id = c.id AND x.rcs_sent_at IS NOT NULL
+              AND x.rcs_sent_at >= ((now() AT TIME ZONE 'Asia/Kolkata')::date::timestamp AT TIME ZONE 'Asia/Kolkata')) AS today
+         FROM campaign_recipients r JOIN contacts c ON c.id = r.contact_id JOIN campaigns ca ON ca.id = r.campaign_id
+         LEFT JOIN messages m ON m.wa_message_id = r.wa_message_id
+         WHERE r.id = $1`,
+        [r.id],
+      );
+      if (!d) {
+        await release([r.id]);
+        continue;
+      }
+      const skip = async (why: string) => {
+        await finish(r.id, "skipped", why);
+        out.skipped++;
+      };
+      if (d.stage === "Opted out" || d.stage === "Wrong number") {
+        await skip(d.stage);
+        continue;
+      }
+      const tpl = templates.get(d.template_name);
+      if (!tpl || !tpl.rcsTemplateId) {
+        await skip("Is WhatsApp template ki RCS jodi nahi bani");
+        continue;
+      }
+      if (d.today >= 1) {
+        await skip("Aaj is lead ko RCS ja chuka hai");
+        continue;
+      }
+      const group = s.abTest ? (r.contact_id % 2 === 0 ? "A" : "B") : null;
+      const first = (d.name || d.profile_name || "").split(" ")[0] || "जी";
+      const msg: RcsMessage = {
+        templateId: tpl.rcsTemplateId,
+        imageUrl: tpl.wideImageUrl.startsWith("/") ? appUrl() + tpl.wideImageUrl : tpl.wideImageUrl,
+        text: tpl.text.replace(/\{name\}/g, first),
+        buttons: rcsButtons(s, r.campaign_id, { noWhatsapp: isNotOnWhatsapp(d.error, d.wa_error), group }),
+      };
+      const to = "+" + d.wa_id;
+      let res: RcsSendResult;
+      try {
+        if (provider.capability && !(await withTimeout(provider.capability(to), Math.min(RCS_LIMITS.callMs, Math.max(100, left()))))) {
+          await finish(r.id, "skipped", "Is number par RCS nahi chalta", { group });
+          out.skipped++;
+          continue;
+        }
+        res = await withTimeout(provider.send(to, msg), Math.min(RCS_LIMITS.callMs, Math.max(100, left())));
+      } catch (e) {
+        res = { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+      if (res.ok) {
+        await finish(r.id, "sent", "", { sent: true, messageId: res.id, group });
+        out.sent++;
+      } else {
+        await finish(r.id, "failed", res.error || "RCS send failed", { group });
+        out.failed++;
+      }
+    } catch (e) {
+      // A database error on one row: write "failed" if we still can, go on.
+      out.failed++;
+      await finish(r.id, "failed", e instanceof Error ? e.message : String(e)).catch(() => null);
+    }
+  }
+  return out;
+}
+
+// ---- Inbound: a reply that came from an RCS button --------------------------
+
+// The prefilled WhatsApp text ends in " (R<campaignId>)".
+export function rcsRef(text: string): number | null {
+  const m = /\(R(\d{1,9})\)\s*$/.exec(text || "");
+  return m ? Number(m[1]) : null;
+}
+
+// Lead source "RCS", an event with the campaign, recipient "clicked". Never throws.
+export async function noteRcsReply(contactId: number, campaignId: number): Promise<void> {
+  try {
+    await q("UPDATE contacts SET source = 'RCS' WHERE id = $1", [contactId]);
+    await q("INSERT INTO events (contact_id, type, data) VALUES ($1, 'rcs_click', $2::jsonb)", [contactId, JSON.stringify({ campaign_id: campaignId })]);
+    await q("UPDATE campaign_recipients SET rcs_status = 'clicked' WHERE campaign_id = $1 AND contact_id = $2 AND rcs_status IN ('sent', 'delivered')", [campaignId, contactId]);
+  } catch (e) {
+    console.error("rcs reply note failed:", e instanceof Error ? e.message : String(e));
+  }
+}

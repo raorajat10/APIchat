@@ -2,7 +2,8 @@
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 
-type Campaign = { id: number; name: string; template_name: string; header_image_url: string; body_params: string[]; status: string; created_at: string; total: number; sent: number; delivered: number; read: number; failed: number; skipped: number; replied: number };
+type Campaign = { id: number; name: string; template_name: string; header_image_url: string; body_params: string[]; status: string; created_at: string; total: number; sent: number; delivered: number; read: number; failed: number; skipped: number; replied: number; rcs: boolean; rcs_report: RcsReport | null };
+type RcsReport = { rcs_sent: number; rcs_delivered: number; rcs_clicked: number; rcs_failed: number; rcs_skipped: number; rcs_sent_a: number; rcs_clicked_a: number; rcs_sent_b: number; rcs_clicked_b: number };
 type Template = { name: string; language: string; status: string; category: string; body: string; bodyParams: number; headerFormat: string; buttons: string[] };
 const TONE: Record<string, string> = { running: "bg-emerald-100 text-emerald-700", draft: "bg-slate-100 text-slate-700", paused: "bg-amber-100 text-amber-800", done: "bg-blue-100 text-blue-700" };
 
@@ -59,6 +60,7 @@ export default function Campaigns() {
                 <div key={k} className="rounded-lg bg-canvas px-2 py-2"><div className="text-lg font-semibold tabular-nums">{v}</div><div className="text-[11px] text-mute">{k}</div></div>
               ))}
             </div>
+            {c.rcs_report || c.rcs ? <RcsRow r={c.rcs_report} /> : null}
           </Card>
         ))}
         {data && !data.campaigns.length ? <Card className="p-8 text-center text-sm text-mute">Abhi koi campaign nahi hai.</Card> : null}
@@ -69,8 +71,23 @@ export default function Campaigns() {
   );
 }
 
+// RCS numbers, apart from WhatsApp's.
+function RcsRow({ r }: { r: RcsReport | null }) {
+  const v = r ?? { rcs_sent: 0, rcs_delivered: 0, rcs_clicked: 0, rcs_failed: 0, rcs_skipped: 0, rcs_sent_a: 0, rcs_clicked_a: 0, rcs_sent_b: 0, rcs_clicked_b: 0 };
+  const ab = v.rcs_sent_a + v.rcs_sent_b > 0;
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-lg border border-line px-3 py-2 text-xs">
+      <span className="font-semibold text-brand">RCS</span>
+      <span>Bheje <b>{v.rcs_sent}</b></span><span>Deliver <b>{v.rcs_delivered}</b></span><span>Click <b>{v.rcs_clicked}</b></span><span>Fail <b>{v.rcs_failed}</b></span><span className="text-mute">Skip {v.rcs_skipped}</span>
+      {ab ? <span className="text-mute">A/B: A {v.rcs_clicked_a}/{v.rcs_sent_a} click · B {v.rcs_clicked_b}/{v.rcs_sent_b} click</span> : null}
+    </div>
+  );
+}
+
 function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const { data: me } = useLoad<{ stages: string[] }>("/api/me");
+  const { data: rcsData } = useLoad<{ settings: { enabled: boolean } }>("/api/rcs");
+  const [rcs, setRcs] = useState(false);
   const { data: tpl } = useLoad<{ templates: Template[]; note?: string }>("/api/templates");
   const [f, setF] = useState({ name: "", template_name: "", template_language: "hi", header_image_url: "", area: "", brochure: "" });
   const [params, setParams] = useState<string[]>([]);
@@ -95,7 +112,7 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
     try {
       if (chosen?.headerFormat === "IMAGE" && !f.header_image_url) throw new Error("Is template mein header image hai: image ka https:// link bharein.");
       if (params.some((p) => !p.trim())) throw new Error("Template ke saare variables ({{1}}, {{2}}...) bharein.");
-      const r = await api<{ recipients: number }>("/api/campaigns", { body: { ...f, stages, body_params: params } });
+      const r = await api<{ recipients: number }>("/api/campaigns", { body: { ...f, stages, body_params: params, rcs: !!rcsData?.settings.enabled && rcs } });
       setMsg(`Campaign ban gaya, ${r.recipients} leads judi. Ab list mein "Start" dabayein.`);
       onDone();
     } catch (e) {
@@ -150,6 +167,7 @@ function NewCampaign({ onClose, onDone }: { onClose: () => void; onDone: () => v
             <option value="sent">Sirf jinhe brochure mil chuka</option>
           </select>
         </Field>
+        {rcsData?.settings.enabled ? <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={rcs} onChange={(e) => setRcs(e.target.checked)} /> RCS par bhi bhejein <span className="text-xs text-mute">(RCS page ke mode ke hisaab se, WhatsApp ke baad)</span></label> : null}
         <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Eligible leads (STOP / wrong number nahi, pause nahi{f.area.trim() ? `, area: ${f.area.trim()}` : ""}{f.brochure === "not_sent" ? ", brochure nahi mila" : f.brochure === "sent" ? ", brochure mil chuka" : ""}): <b>{eligible ?? "…"}</b></p>
         <div className="flex items-center gap-3"><Button onClick={save}>Campaign banayein</Button><span className="text-sm text-mute">{msg}</span></div>
       </div>

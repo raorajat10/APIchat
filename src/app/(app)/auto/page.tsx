@@ -10,6 +10,22 @@ type Run = { day: string; slot: string; note: string; picked: number; campaign_i
 type Data = { settings: Settings; runs: Run[]; ready: number; counts: { telecaller: string; qualified: number; interested: number; total: number }[]; sheetReader: boolean; serviceAccount: string };
 type Sync = { sheet: string; ok: boolean; error?: string; rows: number; qualified: number; interested: number; excluded: number };
 
+// "RCS par bhi bhejein" for the auto campaign; shown only when RCS is on.
+function RcsTick() {
+  const { data, reload } = useLoad<{ settings: { enabled: boolean; auto: boolean; mode: string } }>("/api/rcs");
+  if (!data?.settings.enabled) return null;
+  async function toggle(v: boolean) {
+    await api("/api/rcs", { method: "PUT", body: { auto: v } }).catch(() => null);
+    reload();
+  }
+  return (
+    <label className="flex items-center gap-2 text-sm">
+      <input type="checkbox" checked={data.settings.auto} onChange={(e) => toggle(e.target.checked)} /> RCS par bhi bhejein
+      <span className="text-xs text-mute">(mode: {data.settings.mode}; badlav turant save hota hai)</span>
+    </label>
+  );
+}
+
 export default function AutoPage() {
   const { data, reload } = useLoad<Data>("/api/auto");
   if (!data) return <Page title="Auto campaign">Load ho raha hai...</Page>;
@@ -48,6 +64,7 @@ function Editor({ data, reload }: { data: Data; reload: () => void }) {
       <div className="grid gap-4 lg:grid-cols-2">
         <Card className="space-y-4 p-4">
           <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={f.enabled} onChange={(e) => set("enabled", e.target.checked)} /> Auto campaign chalu rakhein</label>
+          <RcsTick />
           <div className="grid grid-cols-3 gap-3">
             <Field label="Roz kitne leads"><input type="number" min={0} max={250} className={inputCls} value={f.perDay} onChange={(e) => set("perDay", Number(e.target.value))} /></Field>
             <Field label="Subah (IST)"><input type="time" className={inputCls} value={f.morning} onChange={(e) => set("morning", e.target.value)} /></Field>

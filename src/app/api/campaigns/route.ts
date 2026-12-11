@@ -24,7 +24,26 @@ export const GET = route(async ({ url }) => {
      FROM campaigns c LEFT JOIN campaign_recipients r ON r.campaign_id = c.id LEFT JOIN users u ON u.id = c.created_by
      GROUP BY c.id, u.name ORDER BY c.id DESC LIMIT 100`,
   );
-  return { campaigns };
+  // RCS counts in a separate query, so the WhatsApp numbers above stay exactly as they were.
+  const ids = campaigns.map((c) => (c as { id: number }).id);
+  const rcs = ids.length
+    ? await q<{ campaign_id: number }>(
+        `SELECT campaign_id,
+           count(*) FILTER (WHERE rcs_status IN ('sent','delivered','clicked'))::int AS rcs_sent,
+           count(*) FILTER (WHERE rcs_status IN ('delivered','clicked'))::int AS rcs_delivered,
+           count(*) FILTER (WHERE rcs_status = 'clicked')::int AS rcs_clicked,
+           count(*) FILTER (WHERE rcs_status = 'failed')::int AS rcs_failed,
+           count(*) FILTER (WHERE rcs_status = 'skipped')::int AS rcs_skipped,
+           count(*) FILTER (WHERE rcs_group = 'A' AND rcs_status IN ('sent','delivered','clicked'))::int AS rcs_sent_a,
+           count(*) FILTER (WHERE rcs_group = 'A' AND rcs_status = 'clicked')::int AS rcs_clicked_a,
+           count(*) FILTER (WHERE rcs_group = 'B' AND rcs_status IN ('sent','delivered','clicked'))::int AS rcs_sent_b,
+           count(*) FILTER (WHERE rcs_group = 'B' AND rcs_status = 'clicked')::int AS rcs_clicked_b
+         FROM campaign_recipients WHERE campaign_id = ANY($1::int[]) AND rcs_status IS NOT NULL GROUP BY campaign_id`,
+        [ids],
+      )
+    : [];
+  const byId = new Map(rcs.map((r) => [r.campaign_id, r]));
+  return { campaigns: campaigns.map((c) => ({ ...c, rcs_report: byId.get((c as { id: number }).id) ?? null })) };
 });
 
 export const POST = route(async ({ body, user }) => {
@@ -40,6 +59,8 @@ export const POST = route(async ({ body, user }) => {
     "INSERT INTO campaigns (name, template_name, template_language, header_image_url, body_params, created_by) VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id",
     [name, template, str(body.template_language, 10) || "hi", image, JSON.stringify(params), user.id],
   );
+  // "RCS par bhi bhejein": a separate update, so the WhatsApp insert above is unchanged.
+  if (body.rcs === true) await q("UPDATE campaigns SET rcs = TRUE WHERE id = $1", [c!.id]);
   const recipients = await addRecipients(c!.id, stages, str(body.area, 80), str(body.brochure, 10));
   return { id: c!.id, recipients };
 }, "admin");

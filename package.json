@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx scripts/simulate.ts && tsx scripts/test-campaigns.ts && tsx scripts/test-auto.ts"
+    "test": "tsx scripts/simulate.ts && tsx scripts/test-campaigns.ts && tsx scripts/test-auto.ts && tsx scripts/test-rcs.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",

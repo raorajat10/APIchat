@@ -14,6 +14,7 @@ const NAV = [
   { href: "/campaigns", label: "Campaigns", icon: "➤", roles: ["admin"] },
   { href: "/auto", label: "Auto campaign", icon: "⟳", roles: ["admin"] },
   { href: "/visits", label: "Site visits", icon: "⌂", roles: ["agent", "manager", "admin"] },
+  { href: "/rcs", label: "RCS", icon: "◈", roles: ["manager", "admin"] },
   { href: "/flow", label: "Auto-reply flow", icon: "⚙", roles: ["admin"] },
   { href: "/team", label: "Team", icon: "☺", roles: ["admin"] },
 ];

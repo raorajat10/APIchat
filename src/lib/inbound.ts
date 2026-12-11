@@ -2,6 +2,7 @@ import { one, q } from "@/db";
 import { Effect, FlowState, runFlow } from "./flow";
 import { COUNTED, REASONS, botGuard } from "./limits";
 import { Contact, logEvent, normalizeWaId, sendToContact } from "./messaging";
+import { noteRcsReply, rcsRef } from "./rcs";
 import { getFlowConfig } from "./settings";
 import { appendVisitRow, sheetsConfigured } from "./sheets";
 import { WaMessage, readMessage } from "./wainput";
@@ -94,6 +95,10 @@ async function handleMessage(m: WaMessage, profileName: string, later: Task[]): 
     [contact.id, input.text.slice(0, 200)],
   );
   contact.last_inbound_at = new Date();
+  // The customer came from an RCS button ("... (R12)"). Only noted; the
+  // message still goes through the bot as ordinary text (the "Hi" welcome).
+  const rcsCampaign = rcsRef(input.text);
+  if (rcsCampaign) await noteRcsReply(contact.id, rcsCampaign);
 
   const cfg = await getFlowConfig();
   if (!cfg.enabled) {

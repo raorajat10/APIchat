@@ -1,0 +1,68 @@
+import { q } from "@/db";
+import { ApiError, route, str } from "@/lib/api";
+import { getAutoSettings } from "@/lib/autoCampaign";
+import { logEvent } from "@/lib/messaging";
+import { RcsMode, RcsSettings, getRcsSettings, rcsConfigured } from "@/lib/rcs";
+import { getSetting, setSetting } from "@/lib/settings";
+
+// RCS settings (manager and admin). Secrets are never here: only whether the
+// env has them (configured: true / false).
+export const GET = route(async () => {
+  const settings = await getRcsSettings();
+  // WhatsApp templates that may need an RCS partner: the auto campaign's and recent campaigns'.
+  const auto = await getAutoSettings();
+  const recent = await q<{ name: string }>("SELECT DISTINCT template_name AS name FROM campaigns WHERE created_at > now() - interval '60 days' ORDER BY 1");
+  const whatsappTemplates = [...new Set([...auto.templates.map((t) => t.name), ...recent.map((r) => r.name)])].filter(Boolean);
+  return { settings, whatsappTemplates, configured: rcsConfigured() };
+}, "admin", { manager: true });
+
+const https = (v: string) => /^https:\/\/\S+$/.test(v);
+
+export const PUT = route(async ({ body, user }) => {
+  const cur = await getRcsSettings();
+  const next: RcsSettings = { ...cur };
+  if ("enabled" in body) next.enabled = !!body.enabled;
+  if ("abTest" in body) next.abTest = !!body.abTest;
+  if ("auto" in body) next.auto = !!body.auto;
+  if ("eveningWhatsappOff" in body) next.eveningWhatsappOff = !!body.eveningWhatsappOff;
+  if ("mode" in body) {
+    const m = String(body.mode);
+    if (!["fallback", "evening", "both"].includes(m)) throw new ApiError(400, "Mode galat hai.");
+    next.mode = m as RcsMode;
+  }
+  if ("whatsappLink" in body) {
+    const v = str(body.whatsappLink, 500);
+    if (v && !https(v)) throw new ApiError(400, "WhatsApp link https:// se shuru hona chahiye (jaise https://wa.me/91...).");
+    next.whatsappLink = v;
+  }
+  if ("websiteUrl" in body) {
+    const v = str(body.websiteUrl, 500);
+    if (v && !https(v)) throw new ApiError(400, "Website ka link https:// se shuru hona chahiye.");
+    next.websiteUrl = v;
+  }
+  if ("callNumber" in body) {
+    const v = str(body.callNumber, 20).replace(/[\s-]/g, "");
+    if (v && !/^\+?\d{10,15}$/.test(v)) throw new ApiError(400, "Call number sahi nahi hai (jaise +918233555060).");
+    next.callNumber = v;
+  }
+  if ("templates" in body) {
+    const list = Array.isArray(body.templates) ? (body.templates as Record<string, unknown>[]) : [];
+    next.templates = list
+      .map((t) => ({ whatsappTemplate: str(t.whatsappTemplate, 120).toLowerCase(), rcsTemplateId: str(t.rcsTemplateId, 120), wideImageUrl: str(t.wideImageUrl, 500), text: str(t.text, 1000) }))
+      .filter((t) => t.whatsappTemplate)
+      .slice(0, 50);
+    for (const t of next.templates) {
+      if (!/^[a-z0-9_]+$/.test(t.whatsappTemplate)) throw new ApiError(400, `WhatsApp template ka naam galat hai: ${t.whatsappTemplate}`);
+      if (t.wideImageUrl && !https(t.wideImageUrl) && !/^\/\S+$/.test(t.wideImageUrl)) throw new ApiError(400, `${t.whatsappTemplate}: image ka link https:// ya /file.jpg hona chahiye.`);
+    }
+  }
+  if ((next.enabled && !cur.enabled) || next.mode !== cur.mode || (next.auto && !cur.auto)) next.since = new Date().toISOString();
+  await setSetting("rcs", next);
+  // The auto campaign reads only its own settings: tell it whether the evening
+  // WhatsApp is off (RCS on, evening mode, auto tick and "shaam ka WhatsApp band").
+  const eveningOnly = next.enabled && next.auto && next.mode === "evening" && next.eveningWhatsappOff;
+  const autoSaved = await getSetting<Record<string, unknown>>("auto_campaign", {});
+  if (!!autoSaved.rcsEveningOnly !== eveningOnly) await setSetting("auto_campaign", { ...autoSaved, rcsEveningOnly: eveningOnly });
+  await logEvent(null, "rcs_settings", { enabled: next.enabled, mode: next.mode, auto: next.auto, eveningWhatsappOff: next.eveningWhatsappOff, abTest: next.abTest }, user.name);
+  return { settings: next };
+}, "admin", { manager: true });
