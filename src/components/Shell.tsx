@@ -6,10 +6,10 @@ import { ReactNode, useEffect, useState } from "react";
 import { Button, Field, Modal, api, inputCls, useLoad } from "./ui";
 
 type User = { id: number; name: string; role: string };
-// Who sees which screen. Manager: only Leads and Site visits (owner's rule 11 Dec 2026).
+// Who sees which screen. Manager: only Inbox, Leads and Site visits (owner's rule 11 Dec 2026).
 const NAV = [
   { href: "/dashboard", label: "Dashboard", icon: "▦", roles: ["agent", "admin"] },
-  { href: "/inbox", label: "Inbox", icon: "✉", roles: ["agent", "admin"] },
+  { href: "/inbox", label: "Inbox", icon: "✉", roles: ["agent", "manager", "admin"] },
   { href: "/leads", label: "Leads", icon: "☰", roles: ["agent", "manager", "admin"] },
   { href: "/campaigns", label: "Campaigns", icon: "➤", roles: ["admin"] },
   { href: "/auto", label: "Auto campaign", icon: "⟳", roles: ["admin"] },
@@ -23,7 +23,7 @@ export default function Shell({ user, dryRun, children }: { user: User; dryRun: 
   const router = useRouter();
   const nav = NAV.filter((n) => n.roles.includes(user.role));
   const allowed = nav.some((n) => path.startsWith(n.href));
-  const { data } = useLoad<{ counts: { unread: number; needs: number } }>(user.role === "manager" ? null : "/api/chats?filter=none", 15000);
+  const { data } = useLoad<{ counts: { unread: number; needs: number } }>("/api/chats?filter=none", 15000);
   const home = nav[0]?.href ?? "/leads";
   useEffect(() => {
     if (!allowed) router.replace(home);

@@ -12,4 +12,4 @@ export const POST = route<{ id: string }>(async ({ params, body, user }) => {
   // A person has answered: the chat no longer waits for the team.
   await q("UPDATE contacts SET needs_human = FALSE, assigned_to = COALESCE(assigned_to, $2) WHERE id = $1", [contact.id, user.id]);
   return { ok: true };
-});
+}, "agent", { manager: true });

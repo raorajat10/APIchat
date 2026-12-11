@@ -18,7 +18,7 @@ Read this first. It is the full context for this project.
    - Any free text = hand over to a person (one acknowledgement, then silent). STOP = opt-out.
 4. **Inbox**: team chat room with stage, assignment, notes, star, close, snooze, 24-hour window guard.
 5. **Site visits**: list, owner, status, Sheet sync.
-6. **Team**: admin / manager / agent roles. Admin: everything. Agent: dashboard, inbox, leads, visits (no import, no export). Manager (owner's rule 11 Dec 2026): only views Leads and Site visits (read-only, except a visit's status and Sheet retry), plus CSV of those two; everything else is locked (API: `route(fn, "agent", { manager: true })` is the only way a manager gets in; screens: `NAV` roles in `Shell.tsx`). Campaigns, auto campaign, flow, templates, lead import, quick-reply edits: admin only.
+6. **Team**: admin / manager / agent roles. Admin: everything. Agent: dashboard, inbox, leads, visits (no import, no export). Manager (owner's rule 11 Dec 2026): only the Inbox (full use: read, reply, notes, stage, files), Leads (view) and Site visits (view, change status, Sheet retry), plus CSV of leads and visits; everything else is locked (API: `route(fn, "agent", { manager: true })` is the only way a manager gets in; screens: `NAV` roles in `Shell.tsx`). Campaigns, auto campaign, flow, templates, lead import, quick-reply edits: admin only.
 
 ## Stack
 - Next.js 16 (App Router, TypeScript), React 19, Tailwind CSS 4. **This Next.js version has breaking changes; read `node_modules/next/dist/docs/` before using an API you are unsure of** (see AGENTS.md).

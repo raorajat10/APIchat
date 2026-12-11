@@ -22,7 +22,7 @@ export const GET = route<{ id: string }>(async ({ params }) => {
   );
   await q("UPDATE contacts SET unread_count = 0 WHERE id = $1 AND unread_count > 0", [id]);
   return { contact, messages, visits, notes, window_open: windowOpen(contact as { last_inbound_at: string | null }), now: Date.now() };
-});
+}, "agent", { manager: true });
 
 export const PATCH = route<{ id: string }>(async ({ params, body, user }) => {
   const id = Number(params.id);
@@ -58,4 +58,4 @@ export const PATCH = route<{ id: string }>(async ({ params, body, user }) => {
   await q(`UPDATE contacts SET ${sets.join(", ")} WHERE id = $1`, vals);
   await logEvent(id, "contact_updated", body, user.name);
   return { ok: true };
-});
+}, "agent", { manager: true });

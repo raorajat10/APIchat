@@ -36,4 +36,4 @@ export const GET = route(async ({ url, user }) => {
             count(*) FILTER (WHERE needs_human AND chat_status = 'open' AND (snoozed_until IS NULL OR snoozed_until < now()))::int AS needs FROM contacts WHERE last_message_at IS NOT NULL`,
   );
   return { chats, counts: counts[0] };
-});
+}, "agent", { manager: true });

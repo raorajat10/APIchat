@@ -3,7 +3,7 @@ import { ApiError, route, str } from "@/lib/api";
 
 // Saved answers the team reuses in the inbox. Everyone can use them;
 // managers and admins add and remove them.
-export const GET = route(async () => ({ replies: await q("SELECT id, title, body FROM canned_replies ORDER BY title") }));
+export const GET = route(async () => ({ replies: await q("SELECT id, title, body FROM canned_replies ORDER BY title") }), "agent", { manager: true });
 
 export const POST = route(async ({ body, user }) => {
   const title = str(body.title, 60);
