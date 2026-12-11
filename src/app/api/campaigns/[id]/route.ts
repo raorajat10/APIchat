@@ -39,7 +39,7 @@ export const PATCH = route<{ id: string }>(async ({ params, body, user }) => {
   await q(`UPDATE campaigns SET ${sets.join(", ")} WHERE id = $1`, vals);
   await logEvent(null, "campaign_edited", { id, ...body }, user.name);
   return { ok: true };
-}, "manager");
+}, "admin");
 
 // Delete a campaign that is not sending. Messages already sent stay in the
 // chats; only the campaign and its report go.
@@ -53,4 +53,4 @@ export const DELETE = route<{ id: string }>(async ({ params, user }) => {
   await q("DELETE FROM campaigns WHERE id = $1", [id]);
   await logEvent(null, "campaign_deleted", { id, name: c.name, status: c.status }, user.name);
   return { ok: true };
-}, "manager");
+}, "admin");

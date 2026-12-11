@@ -19,7 +19,7 @@ export default function Team() {
     }
   }
   return (
-    <Page title="Team" sub="Admin: sab kuch. Manager: campaign, flow, import. Agent: inbox aur visits." actions={<Button onClick={() => setShow(true)}>+ Naya member</Button>}>
+    <Page title="Team" sub="Admin: sab kuch. Agent: inbox, dashboard, leads, visits. Manager: sirf leads aur site visits dekh sakta hai, aur visit ka status badal sakta hai." actions={<Button onClick={() => setShow(true)}>+ Naya member</Button>}>
       {error ? <p className="mb-3 text-sm text-accent">{error}</p> : null}
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">

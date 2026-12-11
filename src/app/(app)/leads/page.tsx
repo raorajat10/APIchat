@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, phone, useLoad, when } from "@/components/ui";
 
 type Lead = { id: number; wa_id: string; name: string; profile_name: string; area: string; source: string; stage: string; opt_in: boolean; brochure_sent_at: string | null; last_message_at: string | null; assigned_name: string | null };
-type Me = { stages: string[] };
+type Me = { stages: string[]; user: { role: string } };
 
 export default function Leads() {
   const [stage, setStage] = useState("");
@@ -11,9 +11,10 @@ export default function Leads() {
   const [search, setSearch] = useState("");
   const [show, setShow] = useState(false);
   const { data: me } = useLoad<Me>("/api/me");
+  const role = me?.user.role;
   const { data, reload } = useLoad<{ leads: Lead[]; total: number }>(`/api/leads?stage=${encodeURIComponent(stage)}&optin=${optin}&q=${encodeURIComponent(search)}`);
   return (
-    <Page title="Leads" sub={data ? `${data.leads.length} dikh rahi hain, total ${data.total}` : ""} actions={<><a className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-medium hover:bg-canvas" href="/api/export?type=leads">Excel (CSV) download</a><Button onClick={() => setShow(true)}>+ Leads import karein</Button></>}>
+    <Page title="Leads" sub={data ? `${data.leads.length} dikh rahi hain, total ${data.total}` : ""} actions={<>{role === "admin" || role === "manager" ? <a className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-medium hover:bg-canvas" href="/api/export?type=leads">Excel (CSV) download</a> : null}{role === "admin" ? <Button onClick={() => setShow(true)}>+ Leads import karein</Button> : null}</>}>
       <div className="mb-3 flex flex-wrap gap-2">
         <input className={inputCls + " max-w-xs"} placeholder="Naam, number ya area" value={search} onChange={(e) => setSearch(e.target.value)} />
         <select className={inputCls + " max-w-44"} value={stage} onChange={(e) => setStage(e.target.value)}><option value="">Sab stage</option>{(me?.stages ?? []).map((s) => <option key={s}>{s}</option>)}</select>

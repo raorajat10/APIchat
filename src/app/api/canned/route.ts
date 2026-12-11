@@ -11,11 +11,11 @@ export const POST = route(async ({ body, user }) => {
   if (!title || !text) throw new ApiError(400, "Title aur message dono bharein.");
   await q("INSERT INTO canned_replies (title, body, created_by) VALUES ($1, $2, $3)", [title, text, user.id]);
   return { ok: true };
-}, "manager");
+}, "admin");
 
 export const DELETE = route(async ({ url }) => {
   const id = Number(url.searchParams.get("id"));
   if (!id) throw new ApiError(400, "Id nahi mili.");
   await q("DELETE FROM canned_replies WHERE id = $1", [id]);
   return { ok: true };
-}, "manager");
+}, "admin");

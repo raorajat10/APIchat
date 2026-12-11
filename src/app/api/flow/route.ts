@@ -69,4 +69,4 @@ export const PUT = route(async ({ body }) => {
   };
   await setSetting("flow", next);
   return { flow: await getFlowConfig() };
-}, "manager");
+}, "admin");

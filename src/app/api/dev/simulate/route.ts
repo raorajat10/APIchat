@@ -21,4 +21,4 @@ export const POST = route(async ({ body }) => {
     entry: [{ changes: [{ field: "messages", value: { contacts: [{ wa_id: from, profile: { name: str(body.name, 60) } }], messages: [{ from, id, timestamp: String(Math.floor(Date.now() / 1000)), ...msg }] } }] }],
   });
   return { ok: true };
-}, "manager");
+}, "admin");

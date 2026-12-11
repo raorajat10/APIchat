@@ -10,11 +10,13 @@ export const GET = route(async () => {
      ORDER BY v.visit_date DESC, v.id DESC LIMIT 500`,
   );
   return { visits };
-});
+}, "agent", { manager: true });
 
-export const PATCH = route(async ({ body }) => {
+// Manager may change only the status (and retry the Sheet sync); owner and notes stay with agents and admin.
+export const PATCH = route(async ({ body, user }) => {
   const id = Number(body.id);
   if (!id) throw new ApiError(400, "Visit id nahi mili.");
+  if (user.role === "manager" && ("assigned_to" in body || "notes" in body)) throw new ApiError(403, "Aapko iski permission nahi hai.");
   if (body.resync) return { ok: await syncVisitToSheet(id) };
   const sets: string[] = [];
   const vals: unknown[] = [id];
@@ -27,4 +29,4 @@ export const PATCH = route(async ({ body }) => {
   if (!sets.length) throw new ApiError(400, "Kuch badalne ko nahi mila.");
   await q(`UPDATE visits SET ${sets.join(", ")} WHERE id = $1`, vals);
   return { ok: true };
-});
+}, "agent", { manager: true });

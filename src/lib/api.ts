@@ -6,16 +6,22 @@ export class ApiError extends Error {
   }
 }
 type Ctx<P> = { user: SessionUser; req: Request; params: P; body: Record<string, unknown>; url: URL };
-const RANK = { agent: 1, manager: 2, admin: 3 } as const;
+// Roles (owner's rule 11 Dec 2026):
+// - admin: everything.
+// - agent: inbox, dashboard, leads, visits (the default for a route).
+// - manager: ONLY views leads and site visits (read-only). A route lets a
+//   manager in only when it says so with { manager: true }. Screens are
+//   limited in components/Shell.tsx.
 
 // Wraps a route handler with login check, role check, JSON parsing and
 // uniform error responses.
-export function route<P = Record<string, string>>(fn: (c: Ctx<P>) => Promise<unknown>, minRole: keyof typeof RANK = "agent") {
+export function route<P = Record<string, string>>(fn: (c: Ctx<P>) => Promise<unknown>, minRole: "agent" | "admin" = "agent", opts: { manager?: boolean } = {}) {
   return async (req: Request, ctx: { params: Promise<P> }) => {
     try {
       const user = await currentUser();
       if (!user) throw new ApiError(401, "Login zaroori hai.");
-      if (RANK[user.role] < RANK[minRole]) throw new ApiError(403, "Aapko iski permission nahi hai.");
+      const ok = user.role === "admin" || (user.role === "manager" ? !!opts.manager : minRole === "agent");
+      if (!ok) throw new ApiError(403, "Aapko iski permission nahi hai.");
       let body: Record<string, unknown> = {};
       if (req.method !== "GET" && req.method !== "HEAD") {
         const raw = await req.text();

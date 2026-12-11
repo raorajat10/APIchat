@@ -23,4 +23,4 @@ export const POST = route<{ id: string }>(async ({ params, body }) => {
     await q("UPDATE campaigns SET status = 'done' WHERE id = $1", [id]);
   } else throw new ApiError(400, "Action galat hai.");
   return { ok: true };
-}, "manager");
+}, "admin");

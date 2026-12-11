@@ -6,14 +6,14 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 // Called every minute by the host's scheduler (Authorization: Bearer CRON_SECRET),
-// or by a logged-in manager pressing "Send next batch".
+// or by a logged-in admin pressing "Send next batch".
 export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET;
   const bearer = req.headers.get("authorization");
   let allowed = !!secret && bearer === `Bearer ${secret}`;
   if (!allowed) {
     const u = await currentUser();
-    allowed = !!u && u.role !== "agent";
+    allowed = !!u && u.role === "admin";
   }
   if (!allowed) return new Response("Unauthorized", { status: 401 });
   // The daily auto campaign first (it may create today's run), then the next batch.

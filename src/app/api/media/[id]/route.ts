@@ -10,7 +10,9 @@ const INLINE = /^(image\/(jpeg|png|webp|gif)|audio\/[\w.+-]+|video\/(mp4|3gpp)|a
 
 // GET /api/media/<message id>: streams a file a customer sent.
 export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> }) {
-  if (!(await currentUser())) return new Response("Login zaroori hai.", { status: 401 });
+  const user = await currentUser();
+  if (!user) return new Response("Login zaroori hai.", { status: 401 });
+  if (user.role === "manager") return new Response("Aapko iski permission nahi hai.", { status: 403 });
   const { id } = await ctx.params;
   const m = await one<{ type: string; payload: Payload | null }>("SELECT type, payload FROM messages WHERE id = $1 AND direction = 'in'", [Number(id)]);
   const media = m && KINDS.includes(m.type) ? m.payload?.[m.type] : undefined;

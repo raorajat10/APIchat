@@ -30,4 +30,4 @@ export const GET = route(async () => {
     };
   });
   return { templates };
-}, "manager");
+}, "admin");

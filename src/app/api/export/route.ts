@@ -28,8 +28,9 @@ function cell(v: unknown): string {
 export async function GET(req: Request) {
   const user = await currentUser();
   if (!user) return new Response("Login zaroori hai.", { status: 401 });
-  if (user.role === "agent") return new Response("Aapko iski permission nahi hai.", { status: 403 });
   const type = new URL(req.url).searchParams.get("type") || "";
+  // Agents: no export. Manager: only leads and visits. Admin: all.
+  if (user.role === "agent" || (user.role === "manager" && type === "campaigns")) return new Response("Aapko iski permission nahi hai.", { status: 403 });
   const sql = QUERIES[type];
   if (!sql) return new Response("Unknown export", { status: 400 });
   const rows = await q<Record<string, unknown>>(sql);

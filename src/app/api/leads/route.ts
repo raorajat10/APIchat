@@ -23,11 +23,11 @@ export const GET = route(async ({ url }) => {
   );
   const total = await one<{ n: number }>("SELECT count(*)::int AS n FROM contacts");
   return { leads, total: total?.n ?? 0 };
-});
+}, "agent", { manager: true });
 
 // Create one lead or import many: { leads: [{ mobile, name, area, source, stage, opt_in }] }
 export const POST = route(async ({ body, user }) => {
   const list = Array.isArray(body.leads) ? (body.leads as Record<string, unknown>[]) : [body];
   if (list.length > 5000) throw new ApiError(400, "Ek baar mein 5000 tak leads import karein.");
   return importLeads(list, user.name);
-}, "manager");
+}, "admin");

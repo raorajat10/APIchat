@@ -42,4 +42,4 @@ export const POST = route(async ({ body, user }) => {
   );
   const recipients = await addRecipients(c!.id, stages, str(body.area, 80), str(body.brochure, 10));
   return { id: c!.id, recipients };
-}, "manager");
+}, "admin");

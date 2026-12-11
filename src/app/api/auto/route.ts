@@ -19,7 +19,7 @@ export const GET = route(async () => {
      FROM contacts WHERE telecaller <> '' GROUP BY 1 ORDER BY 1`,
   );
   return { settings, runs, ready: next.length, counts, sheetReader: sheetReaderConfigured(), serviceAccount: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ?? "" };
-}, "manager");
+}, "admin");
 
 const num = (v: unknown, lo: number, hi: number, d: number) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : d);
 const hhmm = (v: unknown, d: string) => (typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.trim()) ? v.trim() : d);
@@ -57,11 +57,11 @@ export const PUT = route(async ({ body }) => {
   if (eh * 60 + em - 60 <= mh * 60 + mm) throw new ApiError(400, "Shaam ka time subah se kam se kam 1 ghanta baad rakhein.");
   await setSetting("auto_campaign", next);
   return { settings: next };
-}, "manager");
+}, "admin");
 
 // "Sheet abhi padho": reads the sheets now and updates the leads (sends nothing).
 export const POST = route(async () => {
   const s = await getAutoSettings();
   if (!sheetReaderConfigured()) throw new ApiError(400, "Google service account set nahi hai. GOOGLE_SERVICE_ACCOUNT_EMAIL aur GOOGLE_PRIVATE_KEY Vercel mein bharein.");
   return { sync: await syncSheets(s.sheets) };
-}, "manager");
+}, "admin");

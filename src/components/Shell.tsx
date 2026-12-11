@@ -2,26 +2,32 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import { Button, Field, Modal, api, inputCls, useLoad } from "./ui";
 
 type User = { id: number; name: string; role: string };
+// Who sees which screen. Manager: only Leads and Site visits (owner's rule 11 Dec 2026).
 const NAV = [
-  { href: "/dashboard", label: "Dashboard", icon: "▦", min: 1 },
-  { href: "/inbox", label: "Inbox", icon: "✉", min: 1 },
-  { href: "/leads", label: "Leads", icon: "☰", min: 1 },
-  { href: "/campaigns", label: "Campaigns", icon: "➤", min: 2 },
-  { href: "/auto", label: "Auto campaign", icon: "⟳", min: 2 },
-  { href: "/visits", label: "Site visits", icon: "⌂", min: 1 },
-  { href: "/flow", label: "Auto-reply flow", icon: "⚙", min: 2 },
-  { href: "/team", label: "Team", icon: "☺", min: 3 },
+  { href: "/dashboard", label: "Dashboard", icon: "▦", roles: ["agent", "admin"] },
+  { href: "/inbox", label: "Inbox", icon: "✉", roles: ["agent", "admin"] },
+  { href: "/leads", label: "Leads", icon: "☰", roles: ["agent", "manager", "admin"] },
+  { href: "/campaigns", label: "Campaigns", icon: "➤", roles: ["admin"] },
+  { href: "/auto", label: "Auto campaign", icon: "⟳", roles: ["admin"] },
+  { href: "/visits", label: "Site visits", icon: "⌂", roles: ["agent", "manager", "admin"] },
+  { href: "/flow", label: "Auto-reply flow", icon: "⚙", roles: ["admin"] },
+  { href: "/team", label: "Team", icon: "☺", roles: ["admin"] },
 ];
-const RANK: Record<string, number> = { agent: 1, manager: 2, admin: 3 };
 
 export default function Shell({ user, dryRun, children }: { user: User; dryRun: boolean; children: ReactNode }) {
   const path = usePathname();
   const router = useRouter();
-  const { data } = useLoad<{ counts: { unread: number; needs: number } }>("/api/chats?filter=none", 15000);
+  const nav = NAV.filter((n) => n.roles.includes(user.role));
+  const allowed = nav.some((n) => path.startsWith(n.href));
+  const { data } = useLoad<{ counts: { unread: number; needs: number } }>(user.role === "manager" ? null : "/api/chats?filter=none", 15000);
+  const home = nav[0]?.href ?? "/leads";
+  useEffect(() => {
+    if (!allowed) router.replace(home);
+  }, [allowed, home, router]);
   async function logout() {
     await fetch("/api/auth/logout", { method: "POST" });
     router.replace("/login");
@@ -38,7 +44,7 @@ export default function Shell({ user, dryRun, children }: { user: User; dryRun: 
           </div>
         </div>
         <nav className="flex flex-1 gap-1 overflow-x-auto md:flex-col md:overflow-visible">
-          {NAV.filter((n) => RANK[user.role] >= n.min).map((n) => {
+          {nav.map((n) => {
             const on = path.startsWith(n.href);
             return (
               <Link key={n.href} href={n.href} className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm ${on ? "bg-brand-soft font-semibold text-brand" : "text-ink hover:bg-canvas"}`}>
@@ -59,7 +65,7 @@ export default function Shell({ user, dryRun, children }: { user: User; dryRun: 
       </aside>
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         {user.role === "admin" && !dryRun ? <WalletBar /> : null}
-        <div className="min-h-0 flex-1">{children}</div>
+        <div className="min-h-0 flex-1">{allowed ? children : null}</div>
       </main>
     </div>
   );
