@@ -6,8 +6,10 @@ import { ReactNode, useEffect, useState } from "react";
 import { Button, Field, Modal, api, inputCls, useLoad } from "./ui";
 
 type User = { id: number; name: string; role: string };
-// Who sees which screen. Manager: only Dashboard, Inbox, Leads and Site visits (owner's rule 11 Dec 2026).
+// Who sees which screen. Manager: only Director, Dashboard, Inbox, Leads and Site visits (owner's rule 11 Dec 2026;
+// Director added 12 Dec 2026, and the API also checks settings "director".access).
 const NAV = [
+  { href: "/director", label: "Director", icon: "★", roles: ["manager", "admin"] },
   { href: "/dashboard", label: "Dashboard", icon: "▦", roles: ["agent", "manager", "admin"] },
   { href: "/inbox", label: "Inbox", icon: "✉", roles: ["agent", "manager", "admin"] },
   { href: "/leads", label: "Leads", icon: "☰", roles: ["agent", "manager", "admin"] },

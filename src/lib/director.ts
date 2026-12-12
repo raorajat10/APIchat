@@ -1,0 +1,459 @@
+import { one, q } from "@/db";
+import { istMidnight, metaSpend } from "./billing";
+import { getSetting, setSetting } from "./settings";
+import { sheetDate } from "./sheetLeads";
+import { readTabs, sheetReaderConfigured } from "./sheets";
+import { isDryRun } from "./whatsapp";
+
+// Director dashboard (owner's request 12 Dec 2026): one live page for Deepak
+// ji with pre-sales, field sales, money (advance, pipeline, EMIs), WhatsApp and
+// complaints. Everything is READ-ONLY: Google Sheets through the service
+// account (each sheet shared as Viewer with its email) plus this app's own DB.
+// The whole report is cached in settings "director_cache" for 4 minutes so a
+// page left open (5 min refresh) never hits the Sheets quota.
+
+export type Targets = { dials: number; connected: number; qualified: number; meetings: number };
+export type DirectorConfig = {
+  telecallers: { name: string; id: string; target: Targets }[];
+  salesSheet: string; // Tushar-TL_SalesSheet (tabs "Field Visits", "Pipeline")
+  loanSheet: string; // Sarvatra Loan Manager (DB) (tabs "Loans", "Payments")
+  complaintSheet: string; // Complaint Desk sheet (tab with a "Status" column); empty = not built yet
+  access: number[]; // manager user ids who may open the page; empty = every manager. Admin always.
+};
+
+const T: Targets = { dials: 120, connected: 60, qualified: 10, meetings: 5 };
+export const DEFAULT_DIRECTOR: DirectorConfig = {
+  telecallers: [
+    { name: "Charu", id: "1HeD2mvSYxIiZ7VIlatdW3WXsQ9ocE6VPTvMRPlgPw3Q", target: T },
+    { name: "Bhoomika", id: "1fKwN6PGz5EqTTovlZPqpAfveKLhOU6ye8JzkFcMIdCw", target: T },
+    { name: "Priyanshi", id: "1TGyMHqCqy7gLVJ827Fc20N71Q-Q1NABgu49fxTO0rRE", target: T },
+  ],
+  salesSheet: "1afewWxhvl5o48Ug-Chph59WmPxiBDeycdDk-nXeAzyk",
+  loanSheet: "1hvqDx9Uc83cigXUls-cb8Q9Qozy36pl2PieMN-17mF8",
+  complaintSheet: "",
+  access: [],
+};
+
+export async function getDirectorConfig(): Promise<DirectorConfig> {
+  const s = await getSetting<Partial<DirectorConfig>>("director", {});
+  return { ...DEFAULT_DIRECTOR, ...s, telecallers: s.telecallers?.length ? s.telecallers : DEFAULT_DIRECTOR.telecallers };
+}
+
+export async function canSeeDirector(user: { id: number; role: string }): Promise<boolean> {
+  if (user.role === "admin") return true;
+  if (user.role !== "manager") return false;
+  const c = await getDirectorConfig();
+  return !c.access.length || c.access.includes(user.id);
+}
+
+// A pasted Google Sheets link or a bare id → the id.
+export const sheetId = (v: string) => (v.match(/\/d\/([a-zA-Z0-9_-]{20,})/)?.[1] ?? v).trim();
+
+// ---------- small helpers ----------
+export const DAYS = 30; // length of every daily line chart
+const IST = 19800000;
+export const todayIst = () => new Date(Date.now() + IST).toISOString().slice(0, 10);
+const addDays = (iso: string, n: number) => new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
+const num = (s: string) => {
+  const n = Number(String(s ?? "").replace(/rs\.?|₹|,|\s/gi, ""));
+  return Number.isFinite(n) ? n : 0;
+};
+// "12/12/2026" or "2026-12-12" → "2026-12-12"
+const day = (s: string) => sheetDate(s ?? "") ?? (/^\d{4}-\d{2}-\d{2}/.test(s ?? "") ? s.slice(0, 10) : null);
+const yes = (s: string) => /^(true|yes|haan|done|✓|✔)/i.test((s ?? "").trim());
+
+// The header row is the first of the top 15 rows that has a cell matching `mark`.
+function table(rows: string[][], mark: RegExp) {
+  const h = rows.slice(0, 15).findIndex((r) => r.some((c) => mark.test(c ?? "")));
+  if (h < 0) return null;
+  const head = rows[h].map((c) => (c ?? "").trim());
+  const col = (re: RegExp) => head.findIndex((c) => re.test(c));
+  return { col, data: rows.slice(h + 1), get: (r: string[], i: number) => (i >= 0 ? (r[i] ?? "").trim() : "") };
+}
+
+// ---------- report shape ----------
+export type Counts = { dials: number; connected: number; qualified: number; meetings: number };
+export type TelecallerReport = {
+  name: string; ok: boolean; error?: string; target: Targets;
+  today: Counts; week: Counts; month: Counts;
+  followupsDue: number; adToday: number; adPending: number; meetingsToday: number; lastCall: string;
+  days: { date: string; dials: number; connected: number; meetings: number }[]; // last 30 days, oldest first
+};
+export type SalesPerson = { name: string; visits: number; visitTarget: number; orders: number; orderTarget: number; kw: number; quotes: number; advance: number };
+export type SalesDay = { date: string; visits: number; quotes: number; orders: number; advance: number };
+export type Visit = { date: string; by: string; customer: string; area: string; source: string; result: string; kw: number; quote: number };
+export type Deal = { next: string; by: string; customer: string; area: string; kw: number; quote: number; step: string; overdue: boolean };
+export type Emi = { name: string; company: string; due: string; amount: number; status: "overdue" | "due" | "paid" };
+export type DirectorReport = {
+  at: string;
+  today: string;
+  setup: string[]; // problems the owner must fix (sheet not shared etc.)
+  presales: TelecallerReport[];
+  sales: { ok: boolean; error?: string; people: SalesPerson[]; todayVisits: Visit[]; resultPending: Visit[]; monthOrders: Visit[]; advanceMonth: number; quoteMonth: number; daily: SalesDay[];
+    pipeline: { open: number; value: number; overdue: number; top: Deal[] } } | null;
+  money: { ok: boolean; error?: string; monthlyEmi: number; dueSoon: Emi[]; overdue: Emi[]; paidThisMonth: number; dueThisMonth: number; months: { month: string; due: number; paid: number }[] } | null;
+  whatsapp: { live: boolean; sentToday: number; readToday: number; failedToday: number; repliesToday: number; needsReply: number; visitsToday: number; visits7d: number;
+    upcomingVisits: number; hot: number; runningCampaigns: number; autoOn: boolean; autoToday: string[]; spendMonth: number | null; rcsToday: number;
+    daily: { date: string; sent: number; read: number; replies: number; visits: number }[] };
+  complaints: { ok: boolean; error?: string; configured: boolean; open: number; overdue: number; closedMonth: number; total: number; list: { date: string; customer: string; issue: string; owner: string; status: string; age: number }[] };
+  alerts: { level: "red" | "amber"; text: string }[];
+};
+
+// ---------- pre-sales: one telecaller's "Meri Calling" ----------
+export function telecallerReport(name: string, target: Targets, rows: string[][], today: string): TelecallerReport {
+  const zero = (): Counts => ({ dials: 0, connected: 0, qualified: 0, meetings: 0 });
+  const r: TelecallerReport = { name, ok: true, target, today: zero(), week: zero(), month: zero(), followupsDue: 0, adToday: 0, adPending: 0, meetingsToday: 0, lastCall: "", days: [] };
+  const t = table(rows, /^\s*mobile/i);
+  if (!t) return { ...r, ok: false, error: "'Meri Calling' tab mein header nahi mila" };
+  const c = {
+    call: t.col(/^call date/i), id: t.col(/lead id/i), mobile: t.col(/^mobile/i), outcome: t.col(/call outcome/i), status: t.col(/lead status/i),
+    next: t.col(/next follow/i), visit: t.col(/visit \/ meeting date|meeting date/i), fuDone: t.col(/follow-up done/i), assigned: t.col(/assigned date|aaj ki list/i), remarks: t.col(/remark/i),
+  };
+  const weekStart = addDays(today, -6);
+  const month = today.slice(0, 7);
+  const byDay = new Map<string, { dials: number; connected: number; meetings: number }>();
+  for (let i = DAYS - 1; i >= 0; i--) byDay.set(addDays(today, -i), { dials: 0, connected: 0, meetings: 0 });
+  for (const row of t.data) {
+    if (!t.get(row, c.mobile)) continue;
+    const call = day(t.get(row, c.call));
+    const status = t.get(row, c.status).toLowerCase();
+    const connected = /^connected/i.test(t.get(row, c.outcome));
+    const meeting = /meeting fixed|visit fixed/.test(status);
+    const qualified = meeting || status === "hot" || status === "warm";
+    const ad = /^(web|meta|gad|ad)-?/i.test(t.get(row, c.id)) || /\[ad /i.test(t.get(row, c.remarks));
+    const assigned = day(t.get(row, c.assigned));
+    if (ad && assigned === today) r.adToday++;
+    if (ad && !call && !/dnc|not interested/.test(status)) r.adPending++;
+    const visit = day(t.get(row, c.visit));
+    if (visit === today && meeting) r.meetingsToday++;
+    const next = day(t.get(row, c.next));
+    if (next && next <= today && !yes(t.get(row, c.fuDone)) && !/not interested|dnc|meeting fixed|visit fixed/.test(status)) r.followupsDue++;
+    if (!call) continue;
+    if (call > r.lastCall) r.lastCall = call;
+    const add = (k: Counts) => {
+      k.dials++;
+      if (connected) k.connected++;
+      if (qualified) k.qualified++;
+      if (meeting) k.meetings++;
+    };
+    if (call === today) add(r.today);
+    if (call >= weekStart && call <= today) add(r.week);
+    if (call.slice(0, 7) === month) add(r.month);
+    const d = byDay.get(call);
+    if (d) {
+      d.dials++;
+      if (connected) d.connected++;
+      if (meeting) d.meetings++;
+    }
+  }
+  r.days = [...byDay].map(([date, v]) => ({ date, ...v }));
+  return r;
+}
+
+// ---------- field sales: Tushar's "Field Visits" + "Pipeline" ----------
+export function salesReport(fv: string[][], pl: string[][], today: string): NonNullable<DirectorReport["sales"]> {
+  const month = today.slice(0, 7);
+  // Targets from the summary block at the top ("Name | Visits done | Visit target | Orders | Order target ...").
+  const targets = new Map<string, { visit: number; order: number }>();
+  const th = fv.slice(0, 10).findIndex((r) => r.some((c) => /visit target/i.test(c ?? "")));
+  if (th >= 0) {
+    const h = fv[th];
+    const vi = h.findIndex((c) => /visit target/i.test(c)), oi = h.findIndex((c) => /order target/i.test(c));
+    for (const r of fv.slice(th + 1, th + 8)) {
+      const n = (r[0] ?? "").trim();
+      if (!n || /total/i.test(n) || r.length < 3) break;
+      targets.set(n.toLowerCase(), { visit: num(r[vi]), order: num(r[oi]) });
+    }
+  }
+  const t = table(fv, /^visit date/i);
+  const people = new Map<string, SalesPerson>();
+  const person = (n: string) => {
+    const k = n || "—";
+    if (!people.has(k.toLowerCase())) {
+      const tg = targets.get(k.toLowerCase());
+      people.set(k.toLowerCase(), { name: k, visits: 0, visitTarget: tg?.visit ?? 0, orders: 0, orderTarget: tg?.order ?? 0, kw: 0, quotes: 0, advance: 0 });
+    }
+    return people.get(k.toLowerCase())!;
+  };
+  for (const [k] of targets) person(k.charAt(0).toUpperCase() + k.slice(1));
+  const todayVisits: Visit[] = [], resultPending: Visit[] = [], monthOrders: Visit[] = [];
+  let advanceMonth = 0, quoteMonth = 0;
+  const daily = new Map<string, SalesDay>();
+  for (let i = DAYS - 1; i >= 0; i--) {
+    const d = addDays(today, -i);
+    daily.set(d, { date: d, visits: 0, quotes: 0, orders: 0, advance: 0 });
+  }
+  if (t) {
+    const c = { date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), area: t.col(/^area/i), src: t.col(/lead source/i), res: t.col(/^result/i), kw: t.col(/system size|kw/i), quote: t.col(/quote value/i), adv: t.col(/advance/i) };
+    for (const row of t.data) {
+      const date = day(t.get(row, c.date));
+      const cust = t.get(row, c.cust);
+      if (!date || !cust) continue;
+      const v: Visit = { date, by: t.get(row, c.by), customer: cust, area: t.get(row, c.area), source: t.get(row, c.src), result: t.get(row, c.res), kw: num(t.get(row, c.kw)), quote: num(t.get(row, c.quote)) };
+      const noShow = /no.?show|cancel/i.test(v.result);
+      const dd = daily.get(date);
+      if (dd) {
+        if (v.result && !noShow) dd.visits++;
+        if (/quotation|thinking|order/i.test(v.result)) dd.quotes++;
+        if (/order/i.test(v.result)) dd.orders++;
+        dd.advance += num(t.get(row, c.adv));
+      }
+      if (date === today) todayVisits.push(v);
+      else if (date < today && !v.result && date >= addDays(today, -30)) resultPending.push(v);
+      if (date.slice(0, 7) !== month) continue;
+      const p = person(v.by);
+      if (v.result && !noShow) p.visits++;
+      if (/quotation|thinking|order/i.test(v.result)) p.quotes++;
+      if (/order/i.test(v.result)) {
+        p.orders++;
+        p.kw += v.kw;
+        monthOrders.push(v);
+      }
+      const adv = num(t.get(row, c.adv));
+      p.advance += adv;
+      advanceMonth += adv;
+      if (v.quote && /quotation|thinking|order/i.test(v.result)) quoteMonth += v.quote;
+    }
+  }
+  // Pipeline: summary in row 2 ("Open deals | 38 | Total quote value | Rs 81,19,000 | Follow-up aaj ya pehle ka | 27"), list below.
+  const s = pl[1] ?? [];
+  const pipeline = { open: num(s[1]), value: num(s[3]), overdue: num(s[5]), top: [] as Deal[] };
+  const p = table(pl, /^customer$/i);
+  if (p) {
+    const c = { next: p.col(/next follow/i), by: p.col(/done by/i), cust: p.col(/^customer/i), area: p.col(/^area/i), kw: p.col(/^kw/i), quote: p.col(/quote/i), step: p.col(/next step/i) };
+    const deals: Deal[] = [];
+    for (const row of p.data) {
+      const cust = p.get(row, c.cust);
+      if (!cust) continue;
+      const next = day(p.get(row, c.next)) ?? "";
+      deals.push({ next, by: p.get(row, c.by), customer: cust, area: p.get(row, c.area), kw: num(p.get(row, c.kw)), quote: num(p.get(row, c.quote)), step: p.get(row, c.step), overdue: !!next && next < today });
+    }
+    pipeline.top = deals.sort((a, b) => b.quote - a.quote).slice(0, 10);
+    if (!pipeline.open) pipeline.open = deals.length;
+    if (!pipeline.value) pipeline.value = deals.reduce((a, d) => a + d.quote, 0);
+  }
+  return { ok: true, people: [...people.values()].filter((x) => x.name !== "—" || x.visits), todayVisits, resultPending: resultPending.sort((a, b) => a.date.localeCompare(b.date)), monthOrders, advanceMonth, quoteMonth, daily: [...daily.values()], pipeline };
+}
+
+// ---------- money: Loan Manager EMIs ----------
+export function moneyReport(loans: string[][], pays: string[][], today: string): NonNullable<DirectorReport["money"]> {
+  const L = table(loans, /^loan id$/i), P = table(pays, /^payment id$/i);
+  const out = { ok: true, monthlyEmi: 0, dueSoon: [] as Emi[], overdue: [] as Emi[], paidThisMonth: 0, dueThisMonth: 0, months: [] as { month: string; due: number; paid: number }[] };
+  // Last 5 months, this month and the next 2: EMI due (active loans) vs paid (Payments by due month).
+  const chartMonths: string[] = [];
+  for (let i = -5; i <= 2; i++) {
+    const d = new Date(Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1 + i, 1));
+    chartMonths.push(d.toISOString().slice(0, 7));
+  }
+  const due = new Map(chartMonths.map((m) => [m, 0])), paidBy = new Map(chartMonths.map((m) => [m, 0]));
+  if (!L) return { ...out, ok: false, error: "'Loans' tab mein header nahi mila" };
+  // Paid amount per loan per due month.
+  const paid = new Map<string, number>();
+  if (P) {
+    const c = { loan: P.col(/^loan id/i), due: P.col(/^due date/i), amt: P.col(/^paid amount/i) };
+    for (const r of P.data) {
+      const d = day(P.get(r, c.due));
+      if (!d) continue;
+      const k = P.get(r, c.loan) + "|" + d.slice(0, 7);
+      paid.set(k, (paid.get(k) ?? 0) + num(P.get(r, c.amt)));
+      if (paidBy.has(d.slice(0, 7))) paidBy.set(d.slice(0, 7), paidBy.get(d.slice(0, 7))! + num(P.get(r, c.amt)));
+    }
+  }
+  const c = { id: L.col(/^loan id/i), name: L.col(/loan name/i), co: L.col(/^company/i), start: L.col(/start date/i), end: L.col(/end date/i), dueDay: L.col(/due day/i), emi: L.col(/^emi/i), status: L.col(/^status/i) };
+  const month = today.slice(0, 7);
+  const prevMonth = addDays(month + "-01", -1).slice(0, 7);
+  const soon = addDays(today, 10);
+  for (const r of L.data) {
+    const id = L.get(r, c.id);
+    if (!id || !/active/i.test(L.get(r, c.status))) continue;
+    const emi = num(L.get(r, c.emi));
+    const dd = Math.min(31, Math.max(1, num(L.get(r, c.dueDay)) || 1));
+    const start = day(L.get(r, c.start)) ?? "0000-00-00", end = day(L.get(r, c.end)) ?? "9999-12-31";
+    out.monthlyEmi += emi;
+    for (const m of chartMonths) if (m + "-28" > start && m + "-01" <= end) due.set(m, due.get(m)! + emi);
+    const base = { name: L.get(r, c.name), company: L.get(r, c.co) };
+    // Last month (catch a missed EMI), this month and next month.
+    for (const m of [prevMonth, month, addDays(month + "-28", 7).slice(0, 7)]) {
+      const last = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).getUTCDate();
+      const due = `${m}-${String(Math.min(dd, last)).padStart(2, "0")}`;
+      if (due <= start || due > end) continue;
+      const got = paid.get(id + "|" + m) ?? 0;
+      const done = emi > 0 && got >= emi * 0.98;
+      if (m === month) {
+        out.dueThisMonth += emi;
+        out.paidThisMonth += Math.min(got, emi);
+      }
+      if (done) continue;
+      if (due < today) out.overdue.push({ ...base, due, amount: emi - got, status: "overdue" });
+      else if (due <= soon) out.dueSoon.push({ ...base, due, amount: emi - got, status: "due" });
+    }
+  }
+  out.months = chartMonths.map((m) => ({ month: m, due: due.get(m)!, paid: m > month ? 0 : paidBy.get(m)! }));
+  out.dueSoon.sort((a, b) => a.due.localeCompare(b.due));
+  out.overdue.sort((a, b) => a.due.localeCompare(b.due));
+  return out;
+}
+
+// ---------- complaints (Complaint Desk sheet, any tab with a "Status" column) ----------
+export function complaintReport(tabs: string[][][], today: string): DirectorReport["complaints"] {
+  const res: DirectorReport["complaints"] = { ok: true, configured: true, open: 0, overdue: 0, closedMonth: 0, total: 0, list: [] };
+  for (const rows of tabs) {
+    const t = table(rows, /^status$/i);
+    if (!t) continue;
+    const c = { date: t.col(/date|created|logged/i), cust: t.col(/customer|name/i), issue: t.col(/issue|complaint|problem/i), owner: t.col(/assign|owner|solver|kaun/i), status: t.col(/^status$/i), closed: t.col(/closed|resolved/i) };
+    for (const r of t.data) {
+      const status = t.get(r, c.status);
+      if (!status && !t.get(r, c.cust)) continue;
+      res.total++;
+      const date = day(t.get(r, c.date)) ?? today;
+      const isClosed = /closed|resolved|done|band|solved/i.test(status);
+      if (isClosed) {
+        if ((day(t.get(r, c.closed)) ?? date).slice(0, 7) === today.slice(0, 7)) res.closedMonth++;
+        continue;
+      }
+      res.open++;
+      const age = Math.round((Date.parse(today) - Date.parse(date)) / 86400000);
+      if (age > 3) res.overdue++;
+      res.list.push({ date, customer: t.get(r, c.cust), issue: t.get(r, c.issue), owner: t.get(r, c.owner), status: status || "Open", age });
+    }
+    break;
+  }
+  res.list.sort((a, b) => b.age - a.age).splice(15);
+  return res;
+}
+
+// ---------- WhatsApp (this app's DB) ----------
+async function whatsappReport(): Promise<DirectorReport["whatsapp"]> {
+  const istDay = "date_trunc('day', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'";
+  const s = await one<Record<string, number>>(
+    `SELECT
+       (SELECT count(*)::int FROM messages WHERE direction = 'out' AND status <> 'failed' AND created_at >= ${istDay}) AS sent_today,
+       (SELECT count(*)::int FROM messages WHERE direction = 'out' AND status = 'read' AND created_at >= ${istDay}) AS read_today,
+       (SELECT count(*)::int FROM messages WHERE direction = 'out' AND status = 'failed' AND created_at >= ${istDay}) AS failed_today,
+       (SELECT count(DISTINCT contact_id)::int FROM messages WHERE direction = 'in' AND created_at >= ${istDay}) AS replies_today,
+       (SELECT count(*)::int FROM contacts WHERE needs_human AND chat_status = 'open') AS needs_reply,
+       (SELECT count(*)::int FROM visits WHERE created_at >= ${istDay}) AS visits_today,
+       (SELECT count(*)::int FROM visits WHERE created_at > now() - interval '7 days') AS visits_7d,
+       (SELECT count(*)::int FROM visits WHERE status IN ('booked','confirmed') AND visit_date >= (now() AT TIME ZONE 'Asia/Kolkata')::date) AS upcoming,
+       (SELECT count(*)::int FROM contacts WHERE stage = 'Hot') AS hot,
+       (SELECT count(*)::int FROM campaigns WHERE status IN ('running','scheduled')) AS running,
+       (SELECT count(*)::int FROM campaign_recipients WHERE rcs_sent_at >= ${istDay}) AS rcs_today`,
+  );
+  const auto = await getSetting<{ enabled?: boolean }>("auto_campaign", {});
+  const runs = await q<{ slot: string; n: number }>(
+    "SELECT slot, coalesce(array_length(contact_ids, 1), 0)::int AS n FROM auto_runs WHERE day = (now() AT TIME ZONE 'Asia/Kolkata')::date ORDER BY created_at",
+  );
+  const daily = await q<{ date: string; sent: number; read: number; replies: number; visits: number }>(
+    `WITH d AS (SELECT generate_series((now() AT TIME ZONE 'Asia/Kolkata')::date - ${DAYS - 1}, (now() AT TIME ZONE 'Asia/Kolkata')::date, interval '1 day')::date AS day)
+     SELECT to_char(d.day, 'YYYY-MM-DD') AS date,
+       (SELECT count(*)::int FROM messages m WHERE m.direction = 'out' AND m.status <> 'failed' AND (m.created_at AT TIME ZONE 'Asia/Kolkata')::date = d.day) AS sent,
+       (SELECT count(*)::int FROM messages m WHERE m.direction = 'out' AND m.status = 'read' AND (m.created_at AT TIME ZONE 'Asia/Kolkata')::date = d.day) AS read,
+       (SELECT count(DISTINCT m.contact_id)::int FROM messages m WHERE m.direction = 'in' AND (m.created_at AT TIME ZONE 'Asia/Kolkata')::date = d.day) AS replies,
+       (SELECT count(*)::int FROM visits v WHERE (v.created_at AT TIME ZONE 'Asia/Kolkata')::date = d.day) AS visits
+     FROM d ORDER BY d.day`,
+  );
+  let spendMonth: number | null = null;
+  if (!isDryRun()) {
+    const m = await metaSpend(istMidnight(todayIst().slice(0, 8) + "01"));
+    if (m.ok) spendMonth = m.total;
+  }
+  const n = (k: string) => Number(s?.[k] ?? 0);
+  return {
+    live: !isDryRun(), sentToday: n("sent_today"), readToday: n("read_today"), failedToday: n("failed_today"), repliesToday: n("replies_today"), needsReply: n("needs_reply"),
+    visitsToday: n("visits_today"), visits7d: n("visits_7d"), upcomingVisits: n("upcoming"), hot: n("hot"), runningCampaigns: n("running"), autoOn: !!auto.enabled,
+    autoToday: runs.map((r) => `${r.slot}: ${r.n} leads`), spendMonth, rcsToday: n("rcs_today"),
+    daily: daily.map((d) => ({ date: d.date, sent: Number(d.sent), read: Number(d.read), replies: Number(d.replies), visits: Number(d.visits) })),
+  };
+}
+
+// ---------- alerts: what Deepak ji should act on ----------
+export function buildAlerts(r: DirectorReport, hourIst: number): DirectorReport["alerts"] {
+  const a: DirectorReport["alerts"] = [];
+  const sunday = new Date(r.today + "T00:00:00Z").getUTCDay() === 0;
+  if (!sunday && hourIst >= 12) {
+    for (const t of r.presales.filter((x) => x.ok)) {
+      // Expected share of the daily target by now (10 AM–7 PM working day).
+      const share = Math.min(1, Math.max(0, (hourIst - 10) / 9));
+      const want = Math.round(t.target.dials * share);
+      if (t.today.dials < want * 0.6 && t.lastCall >= addDays(r.today, -7)) a.push({ level: t.today.dials === 0 ? "red" : "amber", text: `${t.name}: aaj sirf ${t.today.dials} calls (ab tak ~${want} honi chahiye thi)` });
+    }
+  }
+  for (const t of r.presales) {
+    if (t.adPending >= 3) a.push({ level: "red", text: `${t.name} ki sheet mein ${t.adPending} ad / website leads ko abhi tak call nahi hua` });
+    if (t.followupsDue >= 15) a.push({ level: "amber", text: `${t.name}: ${t.followupsDue} follow-ups pending (aaj tak ke)` });
+  }
+  if (r.sales?.resultPending.length) a.push({ level: "amber", text: `${r.sales.resultPending.length} site visits ka result Field Visits mein nahi bhara` });
+  if (r.sales && r.sales.pipeline.overdue >= 10) a.push({ level: "amber", text: `Pipeline: ${r.sales.pipeline.overdue} deals ka follow-up date nikal gaya` });
+  const od = r.money?.overdue ?? [];
+  if (od.length === 1) a.push({ level: "red", text: `EMI overdue: ${od[0].name} ₹${od[0].amount.toLocaleString("en-IN")} (${od[0].due}). Bhar di ho to Loan Manager mein entry karein` });
+  else if (od.length) a.push({ level: "red", text: `${od.length} EMIs overdue, kul ₹${od.reduce((x, e) => x + e.amount, 0).toLocaleString("en-IN")} (neeche list). Jo bhar di hain unki Loan Manager mein entry karein` });
+  for (const e of (r.money?.dueSoon ?? []).filter((e) => e.due <= addDays(r.today, 3))) a.push({ level: "amber", text: `EMI ${e.due === r.today ? "aaj" : e.due} due: ${e.name} ₹${e.amount.toLocaleString("en-IN")}` });
+  if (r.whatsapp.needsReply >= 5) a.push({ level: "amber", text: `WhatsApp: ${r.whatsapp.needsReply} customers jawab ka intezaar kar rahe hain` });
+  if (r.complaints.overdue) a.push({ level: "red", text: `${r.complaints.overdue} complaints 3 din se zyada se open` });
+  for (const s of r.setup) a.push({ level: "amber", text: s });
+  return a.sort((x, y) => (x.level === y.level ? 0 : x.level === "red" ? -1 : 1));
+}
+
+// ---------- build + cache ----------
+const CACHE_MS = 4 * 60 * 1000;
+const g = globalThis as typeof globalThis & { __directorBuild?: Promise<DirectorReport> };
+
+export async function getDirectorReport(fresh = false): Promise<DirectorReport> {
+  if (!fresh) {
+    const c = await getSetting<{ at: number; report: DirectorReport } | null>("director_cache", null);
+    if (c && Date.now() - c.at < CACHE_MS) return c.report;
+  }
+  g.__directorBuild ??= build().finally(() => (g.__directorBuild = undefined));
+  return g.__directorBuild;
+}
+
+const shareHint = (what: string, err: string) =>
+  /403|permission|not have/i.test(err) ? `${what}: sheet service account (${process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL}) ke saath Viewer share nahi hai` : `${what}: ${err}`;
+
+async function build(): Promise<DirectorReport> {
+  const cfg = await getDirectorConfig();
+  const today = todayIst();
+  const setup: string[] = [];
+  const canRead = sheetReaderConfigured();
+  if (!canRead) setup.push("Google service account set nahi hai (Vercel: GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY)");
+
+  const presales = await Promise.all(
+    cfg.telecallers.map(async (tc): Promise<TelecallerReport> => {
+      const res = canRead ? await readTabs(tc.id, ["Meri Calling"]) : { ok: false as const, error: "service account nahi" };
+      if (!res.ok) {
+        if (canRead) setup.push(shareHint(`${tc.name} ki calling sheet`, res.error));
+        return { ...telecallerReport(tc.name, tc.target, [], today), ok: false, error: res.error };
+      }
+      return telecallerReport(tc.name, tc.target, res.tabs["Meri Calling"], today);
+    }),
+  );
+
+  let sales: DirectorReport["sales"] = null;
+  if (cfg.salesSheet && canRead) {
+    const res = await readTabs(cfg.salesSheet, ["Field Visits", "Pipeline"]);
+    if (res.ok) sales = salesReport(res.tabs["Field Visits"], res.tabs["Pipeline"], today);
+    else setup.push(shareHint("Tushar ki TL sales sheet", res.error));
+  }
+
+  let money: DirectorReport["money"] = null;
+  if (cfg.loanSheet && canRead) {
+    const res = await readTabs(cfg.loanSheet, ["Loans", "Payments"]);
+    if (res.ok) money = moneyReport(res.tabs["Loans"], res.tabs["Payments"], today);
+    else setup.push(shareHint("Loan Manager sheet", res.error));
+  }
+
+  let complaints: DirectorReport["complaints"] = { ok: true, configured: false, open: 0, overdue: 0, closedMonth: 0, total: 0, list: [] };
+  if (cfg.complaintSheet && canRead) {
+    const res = await readTabs(cfg.complaintSheet, ["Complaints", "Sheet1", "Tickets"]);
+    if (res.ok) complaints = complaintReport(Object.values(res.tabs), today);
+    else {
+      setup.push(shareHint("Complaint sheet", res.error));
+      complaints = { ...complaints, configured: true, ok: false, error: res.error };
+    }
+  }
+
+  const report: DirectorReport = { at: new Date().toISOString(), today, setup, presales, sales, money, whatsapp: await whatsappReport(), complaints, alerts: [] };
+  report.alerts = buildAlerts(report, new Date(Date.now() + IST).getUTCHours());
+  await setSetting("director_cache", { at: Date.now(), report });
+  return report;
+}
