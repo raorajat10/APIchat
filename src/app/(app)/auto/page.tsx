@@ -7,8 +7,8 @@ type Settings = {
   sheets: { name: string; id: string }[]; templates: { name: string; image: string }[];
 };
 type Run = { day: string; slot: string; note: string; picked: number; campaign_id: number | null; template_name: string | null; status: string | null; sent: number | null };
-type Data = { settings: Settings; runs: Run[]; ready: number; counts: { telecaller: string; qualified: number; interested: number; total: number }[]; sheetReader: boolean; serviceAccount: string };
 type Sync = { sheet: string; ok: boolean; error?: string; rows: number; qualified: number; interested: number; excluded: number };
+type Data = { settings: Settings; runs: Run[]; ready: number; counts: { telecaller: string; qualified: number; interested: number; total: number }[]; lastSync: { at: string; results: Sync[] } | null; sheetReader: boolean; serviceAccount: string };
 
 // "RCS par bhi bhejein" for the auto campaign; shown only when RCS is on.
 function RcsTick() {
@@ -88,7 +88,24 @@ function Editor({ data, reload }: { data: Data; reload: () => void }) {
               </div>
             ))}
             <Button kind="ghost" onClick={() => set("sheets", [...f.sheets, { name: "", id: "" }])}>+ Sheet jodein</Button>
-            {sync && <ul className="text-sm">{sync.map((r) => <li key={r.sheet}>{r.sheet}: {r.ok ? `${r.rows} leads, ${r.qualified} qualified (${r.interested} interested), ${r.excluded} bahar` : <span className="text-accent">{r.error}</span>}</li>)}</ul>}
+            {(() => {
+              const list = sync ?? data.lastSync?.results;
+              if (!list) return null;
+              const bad = list.filter((r) => !r.ok);
+              return (
+                <div className="space-y-1">
+                  {!sync && data.lastSync && <p className="text-xs text-mute">Aakhri baar padhi: {new Date(data.lastSync.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}</p>}
+                  {!!bad.length && (
+                    <div className="rounded-lg bg-red-50 px-3 py-2 text-xs text-accent">
+                      <p className="font-semibold">{bad.length} sheet nahi padhi gayi. Campaign chalta rahega, par in sheets ke naye leads nahi aayenge:</p>
+                      <ul className="list-disc pl-4">{bad.map((r) => <li key={r.sheet}>{r.error}</li>)}</ul>
+                    </div>
+                  )}
+                  <ul className="text-sm">{list.filter((r) => r.ok).map((r) => <li key={r.sheet}>{r.sheet}: {r.rows} leads, {r.qualified} qualified ({r.interested} interested), {r.excluded} bahar</li>)}</ul>
+                </div>
+              );
+            })()}
+            <p className="text-xs text-mute">Sab telecallers ki sheets aur main &quot;Sarvatra – Website Leads&quot; sheet hamesha padhi jaati hain (main sheet ka link Director page ke Settings mein). Website sheet ka jo number kisi telecaller sheet mein hai, uska faisla telecaller ki sheet se hota hai.</p>
             {!!data.counts.length && <p className="text-xs text-mute">Sheet se: {data.counts.map((c) => `${c.telecaller} ${c.qualified}/${c.total} qualified`).join(" · ")}</p>}
           </div>
           <p className="text-xs text-mute">Qualified = apna ghar / chhat (Q1, Q4, ad form ka &quot;Apna ghar: Haan&quot;), ya Hot / Warm / Cold, ya website / Meta ad se aaya lead. Kabhi nahi: DNC, Wrong number, Not interested, Already installed, kiraye ka ghar / chhat nahi, Meeting fixed, visit book, STOP.</p>

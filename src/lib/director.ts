@@ -4,6 +4,7 @@ import { istMidnight, metaSpend } from "./billing";
 import { getSetting, setSetting } from "./settings";
 import { sheetDate } from "./sheetLeads";
 import { readTabs, sheetModifiedTime, sheetReaderConfigured } from "./sheets";
+import { TELECALLER_SHEETS, WEBSITE_LEADS_SHEET, sheetErrorHint } from "./teamSheets";
 import { isDryRun } from "./whatsapp";
 
 // Director dashboard (owner's request 12 Dec 2026): one live page for Deepak
@@ -25,15 +26,11 @@ export type DirectorConfig = {
 
 const T: Targets = { dials: 120, connected: 60, qualified: 10, meetings: 5 };
 export const DEFAULT_DIRECTOR: DirectorConfig = {
-  telecallers: [
-    { name: "Charu", id: "1HeD2mvSYxIiZ7VIlatdW3WXsQ9ocE6VPTvMRPlgPw3Q", target: T },
-    { name: "Bhoomika", id: "1fKwN6PGz5EqTTovlZPqpAfveKLhOU6ye8JzkFcMIdCw", target: T },
-    { name: "Priyanshi", id: "1TGyMHqCqy7gLVJ827Fc20N71Q-Q1NABgu49fxTO0rRE", target: T },
-  ],
+  telecallers: TELECALLER_SHEETS.map((s) => ({ ...s, target: T })),
   salesSheet: "1afewWxhvl5o48Ug-Chph59WmPxiBDeycdDk-nXeAzyk",
   loanSheet: "1hvqDx9Uc83cigXUls-cb8Q9Qozy36pl2PieMN-17mF8",
   complaintSheet: "",
-  adsSheet: "1ZzkNNjaJFCyTfIz51QLH2rOuEs0lZWecyX1IZ503VGs",
+  adsSheet: WEBSITE_LEADS_SHEET,
   access: [],
 };
 
@@ -454,8 +451,7 @@ export async function getDirectorReport(fresh = false): Promise<DirectorReport> 
   return g.__directorBuild;
 }
 
-const shareHint = (what: string, err: string) =>
-  /403|permission|not have/i.test(err) ? `${what}: sheet service account (${process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL}) ke saath Viewer share nahi hai` : `${what}: ${err}`;
+const shareHint = sheetErrorHint;
 
 async function build(): Promise<DirectorReport> {
   const cfg = await getDirectorConfig();

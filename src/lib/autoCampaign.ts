@@ -1,8 +1,9 @@
 import { one, q } from "@/db";
 import { ELIGIBLE } from "./campaigns";
 import { logEvent } from "./messaging";
-import { appUrl, getSetting } from "./settings";
+import { appUrl, getSetting, setSetting } from "./settings";
 import { SheetSource, SyncResult, syncSheets } from "./sheetLeads";
+import { TELECALLER_SHEETS, WEBSITE_LEADS_SHEET } from "./teamSheets";
 import { sheetReaderConfigured } from "./sheets";
 
 // The daily auto campaign, run by the app itself:
@@ -50,10 +51,7 @@ export const DEFAULT_AUTO: AutoSettings = {
   engagedRetargetDays: 3,
   oldLeadDays: 30,
   language: "hi",
-  sheets: [
-    { name: "Bhoomika", id: "1fKwN6PGz5EqTTovlZPqpAfveKLhOU6ye8JzkFcMIdCw" },
-    { name: "Priyanshi", id: "1TGyMHqCqy7gLVJ827Fc20N71Q-Q1NABgu49fxTO0rRE" },
-  ],
+  sheets: TELECALLER_SHEETS,
   // Image empty = the poster file in /public with the same theme.
   templates: [
     { name: "sarvatra_zero_paisa_solar", image: "/wa_poster_zero_investment.jpg" },
@@ -67,9 +65,38 @@ export const DEFAULT_AUTO: AutoSettings = {
   ],
 };
 
+// The shared telecaller list (teamSheets.ts) is always included, so a
+// telecaller added there is read even when /auto has its own saved list;
+// /auto can add more sheets on top.
 export async function getAutoSettings(): Promise<AutoSettings> {
   const saved = await getSetting<Partial<AutoSettings>>("auto_campaign", {});
-  return { ...DEFAULT_AUTO, ...saved, sheets: saved.sheets?.length ? saved.sheets : DEFAULT_AUTO.sheets, templates: saved.templates?.length ? saved.templates : DEFAULT_AUTO.templates };
+  const own = saved.sheets ?? [];
+  const sheets = [...TELECALLER_SHEETS.filter((t) => !own.some((s) => s.id === t.id)), ...own];
+  return { ...DEFAULT_AUTO, ...saved, sheets, templates: saved.templates?.length ? saved.templates : DEFAULT_AUTO.templates };
+}
+
+// The main "Sarvatra – Website Leads" sheet: the one the Director dashboard's
+// ads section reads (settings `director`.adsSheet), so it is set in one place.
+export async function websiteLeadsSheet(): Promise<string> {
+  const d = await getSetting<{ adsSheet?: string }>("director", {});
+  return d.adsSheet ?? WEBSITE_LEADS_SHEET;
+}
+
+export type SheetSyncLog = { at: string; results: SyncResult[] };
+
+// Reads all sheets (telecallers + main Website Leads) and keeps the outcome in
+// settings `auto_sheet_sync` for /auto. Never throws: a sheet that is not
+// shared shows up as an error there and the campaign goes on with the leads
+// already in the app.
+export async function syncAllSheets(s: AutoSettings): Promise<SyncResult[]> {
+  let results: SyncResult[];
+  try {
+    results = await syncSheets(s.sheets, await websiteLeadsSheet());
+  } catch (e) {
+    results = [{ sheet: "Sheets", ok: false, error: (e instanceof Error ? e.message : String(e)).slice(0, 300), rows: 0, qualified: 0, interested: 0, excluded: 0 }];
+  }
+  await setSetting("auto_sheet_sync", { at: new Date().toISOString(), results } satisfies SheetSyncLog).catch(() => null);
+  return results;
 }
 
 const imageUrl = (img: string) => (img.startsWith("/") ? appUrl() + img : img);
@@ -180,7 +207,7 @@ export async function autoTick(now: Date = new Date(), opts: { sync?: boolean } 
     const claimed = await one("INSERT INTO auto_runs (day, slot) VALUES ($1, 'morning') ON CONFLICT DO NOTHING RETURNING day", [day]);
     if (!claimed) return {};
     let sync: SyncResult[] | undefined;
-    if (opts.sync !== false && sheetReaderConfigured()) sync = await syncSheets(s.sheets);
+    if (opts.sync !== false && sheetReaderConfigured()) sync = await syncAllSheets(s);
     const ids = await pickLeads(s);
     const [a] = await freshPair(day, s.templates, ids);
     const note = sync?.filter((r) => !r.ok).map((r) => `${r.sheet}: ${r.error}`).join("; ") ?? (sheetReaderConfigured() ? "" : "Sheet nahi padhi (service account set nahi)");

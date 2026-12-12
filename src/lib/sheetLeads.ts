@@ -1,6 +1,7 @@
 import { q } from "@/db";
 import { normalizeWaId } from "./messaging";
 import { readTabs } from "./sheets";
+import { WEBSITE_SHEET_NAME, sheetErrorHint } from "./teamSheets";
 
 // Leads from the telecallers' Google Sheets (one spreadsheet per telecaller,
 // tabs "Meri Calling", "Website Leads", "DNC"). The sheets have no "qualified"
@@ -84,11 +85,16 @@ export function parseCalling(rows: string[][]): SheetRow[] {
 export function parseWebsite(rows: string[][]): SheetRow[] {
   const t = table(rows);
   if (!t) return [];
-  const c = { mobile: t.col(/^mobile/i), name: t.col(/name/i), area: t.col(/city|area/i), date: t.col(/received|date/i), msg: t.col(/message/i) };
+  const c = {
+    mobile: t.col(/^mobile/i), name: t.col(/name/i), area: t.col(/city|area/i), date: t.col(/received|date/i), msg: t.col(/message/i),
+    // Only in the main "Sarvatra – Website Leads" sheet: "Status" (Galat number / Duplicate ...) and "Remarks".
+    status: t.col(/^status/i), remarks: t.col(/^remark/i),
+  };
   return t.data
-    .filter((r) => cell(r, c.mobile) && !/test/i.test(cell(r, c.name)))
+    .filter((r) => cell(r, c.mobile) && !/test/i.test(cell(r, c.name)) && !/duplicate/i.test(cell(r, c.status)))
     .map((r) => ({
-      mobile: cell(r, c.mobile), name: cell(r, c.name), area: cell(r, c.area), status: "", outcome: "", remarks: cell(r, c.msg),
+      mobile: cell(r, c.mobile), name: cell(r, c.name), area: cell(r, c.area), status: "", outcome: /galat|wrong/i.test(cell(r, c.status)) ? "Wrong number" : "",
+      remarks: [cell(r, c.msg), cell(r, c.remarks)].filter(Boolean).join(" · "),
       own: "", roof: "", whatsapp: "", date: cell(r, c.date).slice(0, 10), website: true,
     }));
 }
@@ -112,27 +118,61 @@ export function sheetDate(s: string): string | null {
 export type SheetSource = { name: string; id: string };
 export type SyncResult = { sheet: string; ok: boolean; error?: string; rows: number; qualified: number; interested: number; excluded: number };
 
+const failed = (sheet: string, error: string): SyncResult => ({ sheet, ok: false, error, rows: 0, qualified: 0, interested: 0, excluded: 0 });
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
+
+// Numbers seen in the telecallers' sheets during one sync, and their DNC tabs.
+export type Seen = { numbers: Set<string>; dnc: Set<string> };
+
 // Reads every sheet and updates the leads. Calling rows win over the website
 // tab for the same number (they hold the telecaller's verdict). A wrong number
 // becomes stage "Wrong number"; nothing else here touches a lead's stage, and
 // an opted-out lead stays opted out.
-export async function syncSheets(sources: SheetSource[]): Promise<SyncResult[]> {
+// Then the main "Sarvatra – Website Leads" sheet (websiteSheet): its leads that
+// are in no telecaller sheet are judged as website leads (see importWebsiteSheet).
+// A sheet that cannot be read (not shared, wrong link) gives an error row with
+// a plain hint and the other sheets still sync; this never throws.
+export async function syncSheets(sources: SheetSource[], websiteSheet = ""): Promise<SyncResult[]> {
   const results: SyncResult[] = [];
+  const seen: Seen = { numbers: new Set(), dnc: new Set() };
   for (const s of sources) {
-    const res = await readTabs(s.id, ["Meri Calling", "Website Leads", "DNC"]);
-    if (!res.ok) {
-      results.push({ sheet: s.name, ok: false, error: res.error, rows: 0, qualified: 0, interested: 0, excluded: 0 });
-      continue;
+    try {
+      const res = await readTabs(s.id, ["Meri Calling", "Website Leads", "DNC"]);
+      results.push(res.ok ? await importSheetTabs(res.tabs, s.name, seen) : failed(s.name, sheetErrorHint(`${s.name} ki sheet`, res.error)));
+    } catch (e) {
+      results.push(failed(s.name, `${s.name} ki sheet: ${errText(e)}`));
     }
-    results.push(await importSheetTabs(res.tabs, s.name));
+  }
+  if (websiteSheet) {
+    try {
+      const res = await readTabs(websiteSheet, [WEBSITE_SHEET_NAME]);
+      results.push(res.ok ? await importWebsiteSheet(res.tabs[WEBSITE_SHEET_NAME] ?? [], seen) : failed(WEBSITE_SHEET_NAME, sheetErrorHint("Website Leads (main) sheet", res.error)));
+    } catch (e) {
+      results.push(failed(WEBSITE_SHEET_NAME, `Website Leads (main) sheet: ${errText(e)}`));
+    }
   }
   return results;
 }
 
+// The main "Website Leads" sheet (Google ad / website form), already read.
+// A number that is in any telecaller sheet is skipped: the telecaller's verdict
+// (DNC, wrong number, not interested, meeting fixed ...) always wins. The rest
+// go through qualify() as website leads, with every telecaller's DNC tab, and
+// never overwrite a lead a telecaller sheet brought in earlier.
+export async function importWebsiteSheet(rows: string[][], seen: Seen): Promise<SyncResult> {
+  const byNumber = new Map<string, SheetRow>();
+  for (const r of parseWebsite(rows)) {
+    const wa = normalizeWaId(r.mobile);
+    if (!seen.numbers.has(wa) && !byNumber.has(wa)) byNumber.set(wa, r);
+  }
+  return save(byNumber, seen.dnc, WEBSITE_SHEET_NAME, true);
+}
+
 // One telecaller's tabs, already read: parse, judge, save.
-export async function importSheetTabs(tabs: Record<string, string[][]>, telecaller: string): Promise<SyncResult> {
+export async function importSheetTabs(tabs: Record<string, string[][]>, telecaller: string, seen?: Seen): Promise<SyncResult> {
   const t = (name: string) => tabs[name] ?? [];
   const dnc = parseDnc(t("DNC"));
+  for (const wa of dnc) seen?.dnc.add(wa);
   const byNumber = new Map<string, SheetRow>();
   for (const r of parseWebsite(t("Website Leads"))) byNumber.set(normalizeWaId(r.mobile), r);
   for (const r of parseCalling(t("Meri Calling"))) {
@@ -140,6 +180,11 @@ export async function importSheetTabs(tabs: Record<string, string[][]>, telecall
     const web = byNumber.get(wa);
     byNumber.set(wa, web ? { ...r, website: true, date: r.date || web.date, area: r.area || web.area } : r);
   }
+  for (const wa of byNumber.keys()) seen?.numbers.add(wa);
+  return save(byNumber, dnc, telecaller, false);
+}
+
+async function save(byNumber: Map<string, SheetRow>, dnc: Set<string>, telecaller: string, keepOthers: boolean): Promise<SyncResult> {
   const rows: [string, string, string, string, boolean, boolean, boolean, string | null][] = [];
   let qualified = 0, interested = 0;
   for (const [wa, r] of byNumber) {
@@ -149,11 +194,13 @@ export async function importSheetTabs(tabs: Record<string, string[][]>, telecall
     if (v.interested) interested++;
     rows.push([wa, r.name.slice(0, 80), r.area.slice(0, 80), (r.status || v.why).slice(0, 40), v.qualified, v.interested, v.wrongNumber, sheetDate(r.date)]);
   }
-  await upsert(rows, telecaller);
+  await upsert(rows, telecaller, keepOthers);
   return { sheet: telecaller, ok: true, rows: rows.length, qualified, interested, excluded: rows.length - qualified };
 }
 
-async function upsert(rows: [string, string, string, string, boolean, boolean, boolean, string | null][], telecaller: string) {
+// keepOthers: update an existing lead only if no telecaller sheet owns it
+// (telecaller empty or this same source).
+async function upsert(rows: [string, string, string, string, boolean, boolean, boolean, string | null][], telecaller: string, keepOthers = false) {
   for (let i = 0; i < rows.length; i += 500) {
     const chunk = rows.slice(i, i + 500);
     const col = <K extends number>(k: K) => chunk.map((r) => r[k]);
@@ -170,7 +217,8 @@ async function upsert(rows: [string, string, string, string, boolean, boolean, b
          lead_date = LEAST(contacts.lead_date, EXCLUDED.lead_date),
          telecaller = EXCLUDED.telecaller,
          stage = CASE WHEN EXCLUDED.stage = 'Wrong number' AND contacts.stage IN ('New', 'Qualified') THEN 'Wrong number'
-                      WHEN EXCLUDED.sheet_qualified AND contacts.stage = 'New' THEN 'Qualified' ELSE contacts.stage END`,
+                      WHEN EXCLUDED.sheet_qualified AND contacts.stage = 'New' THEN 'Qualified' ELSE contacts.stage END
+       ${keepOthers ? "WHERE contacts.telecaller IN ('', $9)" : ""}`,
       [col(0), col(1), col(2), col(3), col(4), col(5), col(6), col(7), telecaller],
     );
   }

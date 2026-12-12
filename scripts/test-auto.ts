@@ -4,10 +4,12 @@
 // days, old leads only if interested, and the higher weekly limit for leads
 // who engaged. Prints RESULT: PASS or RESULT: FAIL.
 import { one, q } from "../src/db";
-import { autoTick, getAutoSettings, pairFor, pickLeads } from "../src/lib/autoCampaign";
+import { autoTick, getAutoSettings, pairFor, pickLeads, syncAllSheets } from "../src/lib/autoCampaign";
 import { campaignTick } from "../src/lib/campaigns";
-import { setSetting } from "../src/lib/settings";
-import { SheetRow, importSheetTabs, qualify, sheetDate } from "../src/lib/sheetLeads";
+import { DEFAULT_DIRECTOR } from "../src/lib/director";
+import { getSetting, setSetting } from "../src/lib/settings";
+import { Seen, SheetRow, importSheetTabs, importWebsiteSheet, qualify, sheetDate } from "../src/lib/sheetLeads";
+import { TELECALLER_SHEETS, sheetErrorHint } from "../src/lib/teamSheets";
 
 const fails: string[] = [];
 const check = (name: string, ok: boolean, got?: unknown) => {
@@ -54,6 +56,59 @@ const lead = (id: string, mobile: string, f: { outcome?: string; status?: string
   r[18] = ddmm(-(f.days ?? 1)); r[19] = f.wa ?? ""; r[20] = f.own ?? "";
   return r;
 };
+
+// Charu's sheet (shared telecaller list) and the main "Sarvatra – Website
+// Leads" sheet: a lead only in the main sheet is a website lead, the
+// telecaller's verdict always wins, DNC never qualifies.
+async function sheetSources() {
+  const CHARU = TELECALLER_SHEETS.find((t) => t.name === "Charu");
+  check("Charu is in the shared list", CHARU?.id === "1HeD2mvSYxIiZ7VIlatdW3WXsQ9ocE6VPTvMRPlgPw3Q");
+  check("director uses the same list", DEFAULT_DIRECTOR.telecallers.some((t) => t.id === CHARU?.id));
+  await setSetting("auto_campaign", { ...(await getAutoSettings()), sheets: [{ name: "Bhoomika", id: "1fKwN6PGz5EqTTovlZPqpAfveKLhOU6ye8JzkFcMIdCw" }, { name: "Extra", id: "x".repeat(30) }] });
+  const sheets = (await getAutoSettings()).sheets;
+  check("auto campaign reads Charu even with an older saved list", sheets.some((s) => s.id === CHARU?.id) && sheets.some((s) => s.name === "Extra") && sheets.filter((s) => s.name === "Bhoomika").length === 1, sheets);
+
+  const seen: Seen = { numbers: new Set(), dnc: new Set() };
+  const charuCalling = [
+    HEAD,
+    lead("META-101", "9200000001", { remarks: "[AD Meta ad (A1) 11/12 20:10] Bill ₹4000" }), // Charu's ad lead, not called yet
+    lead("WEB-102", "9200000002", { outcome: "Connected", status: "Not interested" }),
+    lead("WEB-103", "9200000005", { outcome: "Connected", status: "Meeting fixed" }),
+  ];
+  const charuWeb = [["Received", "Name", "Mobile", "Segment", "Bill", "City", "Message", "Source"], [ddmm(-1) + " 20:10", "Charu Ad", "9200000001", "Home", "", "Jaipur", "Quality: Achhi", "Meta ad (A1)"]];
+  const r1 = await importSheetTabs({ "Meri Calling": charuCalling, "Website Leads": charuWeb, DNC: [["Mobile"], ["9200000003"]] }, "Charu", seen);
+  const c1 = await one<{ sheet_qualified: boolean; telecaller: string }>("SELECT sheet_qualified, telecaller FROM contacts WHERE wa_id = '919200000001'");
+  check("Charu's ad lead is qualified", r1.ok && c1?.sheet_qualified === true && c1.telecaller === "Charu", { r1, c1 });
+
+  const main = [
+    ["Received", "Lead ID", "Customer Name", "Mobile", "Area / City", "Type", "Solar for", "Monthly bill", "Message", "Source", "Page", "gclid", "Status", "Transferred to", "Remarks"],
+    [ddmm(-1) + " 12:33", "WEB-1", "Akela Lead", "+91 92000 00010", "Mansarovar", "Home", "", "", "Apna ghar: Haan", "Google ad", "/", "", "", "", ""],
+    [ddmm(-1) + " 12:40", "WEB-2", "Charu NI", "9200000002", "", "Home", "", "", "", "Google ad", "/", "", "", "", ""], // Charu: Not interested
+    [ddmm(-1) + " 12:41", "WEB-3", "DNC wala", "9200000003", "", "Home", "", "", "", "Website", "/", "", "", "", ""], // Charu's DNC tab
+    [ddmm(-1) + " 12:42", "WEB-4", "Meeting", "9200000005", "", "Home", "", "", "", "Google ad", "/", "", "", "", ""], // Charu: Meeting fixed
+    [ddmm(-1) + " 12:43", "WEB-5", "Galat", "9200000006", "", "Home", "", "", "", "Google ad", "/", "", "Galat number", "", ""],
+    [ddmm(-1) + " 12:44", "WEB-6", "Kiraye", "9200000007", "", "Home", "", "", "Apna ghar: Nahi", "Website", "/", "", "", "", ""],
+  ];
+  const r2 = await importWebsiteSheet(main, seen);
+  const st = async (m: string) => one<{ sheet_qualified: boolean; telecaller: string; stage: string }>("SELECT sheet_qualified, telecaller, stage FROM contacts WHERE wa_id = $1", ["91" + m]);
+  const lone = await st("9200000010");
+  check("main sheet: lone lead is qualified (website lead)", lone?.sheet_qualified === true && lone.telecaller === "Website Leads" && lone.stage === "Qualified", lone);
+  check("main sheet: DNC lead is not qualified", (await st("9200000003"))?.sheet_qualified === false);
+  const ni = await st("9200000002"), mf = await st("9200000005");
+  check("main sheet: telecaller verdict wins (not interested, meeting fixed)", ni?.sheet_qualified === false && ni.telecaller === "Charu" && mf?.sheet_qualified === false && mf.telecaller === "Charu", { ni, mf });
+  check("main sheet: Galat number -> Wrong number, Apna ghar: Nahi -> no", (await st("9200000006"))?.stage === "Wrong number" && (await st("9200000007"))?.sheet_qualified === false);
+  check("main sheet counts only its own leads", r2.rows === 4 && r2.qualified === 1, r2);
+  // Charu's sheet unreadable next time: the main sheet still never overrides her verdict.
+  await importWebsiteSheet(main, { numbers: new Set(), dnc: new Set() });
+  check("Charu sheet unreadable: her verdict still kept", (await st("9200000002"))?.sheet_qualified === false && (await st("9200000002"))?.telecaller === "Charu");
+
+  // No service account here: every sheet fails with a message, nothing throws,
+  // and /auto gets the errors.
+  const res = await syncAllSheets(await getAutoSettings());
+  const log = await getSetting<{ results: { ok: boolean }[] } | null>("auto_sheet_sync", null);
+  check("unreadable sheets: errors listed, no crash, saved for /auto", res.length === sheets.length + 1 && res.every((r) => !r.ok && !!r.error) && log?.results.length === res.length, res);
+  check("share hint is plain", sheetErrorHint("Charu ki sheet", "Request failed with status code 403").includes("Viewer share nahi hai"));
+}
 
 async function main() {
   rules();
@@ -156,6 +211,8 @@ async function main() {
   await q("UPDATE campaigns SET status = 'done' WHERE id <> $1", [c!.id]);
   const t = await campaignTick(at(12, "10:00"));
   check("weekly limit: engaged gets more than 2, quiet one stops at 2", t.sent === 1 && t.skipped === 1 && (await sentTo(c!.id))[0] === eng, t);
+
+  await sheetSources();
 
   console.log(fails.length ? `RESULT: FAIL (${fails.join(", ")})` : "RESULT: PASS");
   process.exit(fails.length ? 1 : 0);

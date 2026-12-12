@@ -1,8 +1,7 @@
 import { q } from "@/db";
 import { ApiError, route, str } from "@/lib/api";
-import { AutoSettings, DEFAULT_AUTO, getAutoSettings, pickLeads } from "@/lib/autoCampaign";
-import { setSetting } from "@/lib/settings";
-import { syncSheets } from "@/lib/sheetLeads";
+import { AutoSettings, DEFAULT_AUTO, SheetSyncLog, getAutoSettings, pickLeads, syncAllSheets } from "@/lib/autoCampaign";
+import { getSetting, setSetting } from "@/lib/settings";
 import { sheetReaderConfigured } from "@/lib/sheets";
 
 // Daily auto campaign: settings, recent runs, and a sheet sync on demand.
@@ -18,7 +17,8 @@ export const GET = route(async () => {
     `SELECT telecaller, count(*) FILTER (WHERE sheet_qualified)::int AS qualified, count(*) FILTER (WHERE sheet_interested)::int AS interested, count(*)::int AS total
      FROM contacts WHERE telecaller <> '' GROUP BY 1 ORDER BY 1`,
   );
-  return { settings, runs, ready: next.length, counts, sheetReader: sheetReaderConfigured(), serviceAccount: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ?? "" };
+  const lastSync = await getSetting<SheetSyncLog | null>("auto_sheet_sync", null);
+  return { settings, runs, ready: next.length, counts, lastSync, sheetReader: sheetReaderConfigured(), serviceAccount: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL ?? "" };
 }, "admin");
 
 const num = (v: unknown, lo: number, hi: number, d: number) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Math.round(Number(v)))) : d);
@@ -63,5 +63,5 @@ export const PUT = route(async ({ body }) => {
 export const POST = route(async () => {
   const s = await getAutoSettings();
   if (!sheetReaderConfigured()) throw new ApiError(400, "Google service account set nahi hai. GOOGLE_SERVICE_ACCOUNT_EMAIL aur GOOGLE_PRIVATE_KEY Vercel mein bharein.");
-  return { sync: await syncSheets(s.sheets) };
+  return { sync: await syncAllSheets(s) };
 }, "admin");
