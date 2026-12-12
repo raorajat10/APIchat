@@ -1,8 +1,9 @@
 import { one, q } from "@/db";
+import { AdsReport, adsReport } from "./ads";
 import { istMidnight, metaSpend } from "./billing";
 import { getSetting, setSetting } from "./settings";
 import { sheetDate } from "./sheetLeads";
-import { readTabs, sheetReaderConfigured } from "./sheets";
+import { readTabs, sheetModifiedTime, sheetReaderConfigured } from "./sheets";
 import { isDryRun } from "./whatsapp";
 
 // Director dashboard (owner's request 12 Dec 2026): one live page for Deepak
@@ -18,6 +19,7 @@ export type DirectorConfig = {
   salesSheet: string; // Tushar-TL_SalesSheet (tabs "Field Visits", "Pipeline")
   loanSheet: string; // Sarvatra Loan Manager (DB) (tabs "Loans", "Payments")
   complaintSheet: string; // Complaint Desk sheet (tab with a "Status" column); empty = not built yet
+  adsSheet: string; // "Sarvatra – Website Leads" (tabs "Website Leads" = Google/website leads, "Ad Spend" = daily spend)
   access: number[]; // manager user ids who may open the page; empty = every manager. Admin always.
 };
 
@@ -31,6 +33,7 @@ export const DEFAULT_DIRECTOR: DirectorConfig = {
   salesSheet: "1afewWxhvl5o48Ug-Chph59WmPxiBDeycdDk-nXeAzyk",
   loanSheet: "1hvqDx9Uc83cigXUls-cb8Q9Qozy36pl2PieMN-17mF8",
   complaintSheet: "",
+  adsSheet: "1ZzkNNjaJFCyTfIz51QLH2rOuEs0lZWecyX1IZ503VGs",
   access: [],
 };
 
@@ -95,8 +98,10 @@ export type DirectorReport = {
   whatsapp: { live: boolean; sentToday: number; readToday: number; failedToday: number; repliesToday: number; needsReply: number; visitsToday: number; visits7d: number;
     upcomingVisits: number; hot: number; runningCampaigns: number; autoOn: boolean; autoToday: string[]; spendMonth: number | null; rcsToday: number;
     daily: { date: string; sent: number; read: number; replies: number; visits: number }[] };
+  ads: AdsReport | null;
   complaints: { ok: boolean; error?: string; configured: boolean; open: number; overdue: number; closedMonth: number; total: number; list: { date: string; customer: string; issue: string; owner: string; status: string; age: number }[] };
   alerts: { level: "red" | "amber"; text: string }[];
+  cache?: CacheStats; // how many sheets came from the cache vs were read again
 };
 
 // ---------- pre-sales: one telecaller's "Meri Calling" ----------
@@ -389,9 +394,51 @@ export function buildAlerts(r: DirectorReport, hourIst: number): DirectorReport[
   else if (od.length) a.push({ level: "red", text: `${od.length} EMIs overdue, kul ₹${od.reduce((x, e) => x + e.amount, 0).toLocaleString("en-IN")} (neeche list). Jo bhar di hain unki Loan Manager mein entry karein` });
   for (const e of (r.money?.dueSoon ?? []).filter((e) => e.due <= addDays(r.today, 3))) a.push({ level: "amber", text: `EMI ${e.due === r.today ? "aaj" : e.due} due: ${e.name} ₹${e.amount.toLocaleString("en-IN")}` });
   if (r.whatsapp.needsReply >= 5) a.push({ level: "amber", text: `WhatsApp: ${r.whatsapp.needsReply} customers jawab ka intezaar kar rahe hain` });
+  if (r.ads) {
+    const late = r.ads.uncalled.filter((u) => u.days >= 1);
+    if (late.length) a.push({ level: "red", text: `${late.length} ad leads ko 1 din se zyada ho gaya, abhi tak call nahi hui (paisa dekar aayi leads)` });
+    for (const s of r.ads.month) if (s.spend >= 2000 && s.meetings === 0) a.push({ level: "amber", text: `${s.source} ads: is mahine ₹${Math.round(s.spend).toLocaleString("en-IN")} kharch, ek bhi meeting nahi` });
+    if (!r.ads.spendRows) a.push({ level: "amber", text: "Ads ka kharcha is mahine 'Ad Spend' tab mein nahi bhara, isliye cost per lead / meeting nahi dikh raha" });
+  }
   if (r.complaints.overdue) a.push({ level: "red", text: `${r.complaints.overdue} complaints 3 din se zyada se open` });
   for (const s of r.setup) a.push({ level: "amber", text: s });
   return a.sort((x, y) => (x.level === y.level ? 0 : x.level === "red" ? -1 : 1));
+}
+
+// ---------- sheet cache: read a sheet again only when it changed ----------
+// Key = sheet id + tabs. Valid while Drive's modifiedTime is unchanged AND it is
+// still the same IST day (formulas like TODAY() change without an edit).
+// Memory first (same server instance), then the settings table (survives cold
+// starts). If Drive does not answer, the sheet is simply read again.
+type SheetCacheEntry = { modified: string; day: string; tabs: Record<string, string[][]> };
+const gc = globalThis as typeof globalThis & { __sheetCache?: Map<string, SheetCacheEntry> };
+export type CacheStats = { fromCache: number; read: number };
+
+type CacheDeps = { modified: typeof sheetModifiedTime; read: typeof readTabs; today: () => string };
+const realDeps: CacheDeps = { modified: sheetModifiedTime, read: readTabs, today: () => todayIst() };
+
+export async function readTabsCached(id: string, tabs: string[], stats?: CacheStats, deps: CacheDeps = realDeps): Promise<Awaited<ReturnType<typeof readTabs>>> {
+  const key = "sheetcache:" + id + ":" + tabs.join("|");
+  const today = deps.today();
+  const modified = await deps.modified(id);
+  if (modified) {
+    const mem = (gc.__sheetCache ??= new Map());
+    let hit = mem.get(key) ?? null;
+    if (!hit || hit.modified !== modified || hit.day !== today) hit = await getSetting<SheetCacheEntry | null>(key, null);
+    if (hit && hit.modified === modified && hit.day === today) {
+      mem.set(key, hit);
+      if (stats) stats.fromCache++;
+      return { ok: true, tabs: hit.tabs };
+    }
+  }
+  const res = await deps.read(id, tabs);
+  if (stats) stats.read++;
+  if (res.ok && modified) {
+    const entry = { modified, day: today, tabs: res.tabs };
+    (gc.__sheetCache ??= new Map()).set(key, entry);
+    await setSetting(key, entry).catch(() => undefined);
+  }
+  return res;
 }
 
 // ---------- build + cache ----------
@@ -414,37 +461,54 @@ async function build(): Promise<DirectorReport> {
   const cfg = await getDirectorConfig();
   const today = todayIst();
   const setup: string[] = [];
+  const cache: CacheStats = { fromCache: 0, read: 0 };
   const canRead = sheetReaderConfigured();
   if (!canRead) setup.push("Google service account set nahi hai (Vercel: GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY)");
 
+  const callingTabs: string[][][] = [], adLeadTabs: string[][][] = [];
   const presales = await Promise.all(
     cfg.telecallers.map(async (tc): Promise<TelecallerReport> => {
-      const res = canRead ? await readTabs(tc.id, ["Meri Calling"]) : { ok: false as const, error: "service account nahi" };
+      const res = canRead ? await readTabsCached(tc.id, ["Meri Calling", "Website Leads"], cache) : { ok: false as const, error: "service account nahi" };
       if (!res.ok) {
         if (canRead) setup.push(shareHint(`${tc.name} ki calling sheet`, res.error));
         return { ...telecallerReport(tc.name, tc.target, [], today), ok: false, error: res.error };
       }
+      callingTabs.push(res.tabs["Meri Calling"]);
+      adLeadTabs.push(res.tabs["Website Leads"]);
       return telecallerReport(tc.name, tc.target, res.tabs["Meri Calling"], today);
     }),
   );
 
   let sales: DirectorReport["sales"] = null;
+  let fieldVisits: string[][] = [];
   if (cfg.salesSheet && canRead) {
-    const res = await readTabs(cfg.salesSheet, ["Field Visits", "Pipeline"]);
-    if (res.ok) sales = salesReport(res.tabs["Field Visits"], res.tabs["Pipeline"], today);
+    const res = await readTabsCached(cfg.salesSheet, ["Field Visits", "Pipeline"], cache);
+    if (res.ok) {
+      fieldVisits = res.tabs["Field Visits"];
+      sales = salesReport(fieldVisits, res.tabs["Pipeline"], today);
+    }
     else setup.push(shareHint("Tushar ki TL sales sheet", res.error));
   }
 
   let money: DirectorReport["money"] = null;
   if (cfg.loanSheet && canRead) {
-    const res = await readTabs(cfg.loanSheet, ["Loans", "Payments"]);
+    const res = await readTabsCached(cfg.loanSheet, ["Loans", "Payments"], cache);
     if (res.ok) money = moneyReport(res.tabs["Loans"], res.tabs["Payments"], today);
     else setup.push(shareHint("Loan Manager sheet", res.error));
   }
 
+  let ads: AdsReport | null = null;
+  if (cfg.adsSheet && canRead) {
+    const res = await readTabsCached(cfg.adsSheet, ["Website Leads", "Ad Spend"], cache);
+    if (res.ok) {
+      const spend = res.tabs["Ad Spend"];
+      ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], calling: callingTabs, fieldVisits, spend: spend.length ? spend : null }, today);
+    } else setup.push(shareHint("Website Leads (ads) sheet", res.error));
+  }
+
   let complaints: DirectorReport["complaints"] = { ok: true, configured: false, open: 0, overdue: 0, closedMonth: 0, total: 0, list: [] };
   if (cfg.complaintSheet && canRead) {
-    const res = await readTabs(cfg.complaintSheet, ["Complaints", "Sheet1", "Tickets"]);
+    const res = await readTabsCached(cfg.complaintSheet, ["Complaints", "Sheet1", "Tickets"], cache);
     if (res.ok) complaints = complaintReport(Object.values(res.tabs), today);
     else {
       setup.push(shareHint("Complaint sheet", res.error));
@@ -452,7 +516,7 @@ async function build(): Promise<DirectorReport> {
     }
   }
 
-  const report: DirectorReport = { at: new Date().toISOString(), today, setup, presales, sales, money, whatsapp: await whatsappReport(), complaints, alerts: [] };
+  const report: DirectorReport = { at: new Date().toISOString(), today, setup, presales, sales, money, whatsapp: await whatsappReport(), ads, complaints, alerts: [], cache };
   report.alerts = buildAlerts(report, new Date(Date.now() + IST).getUTCHours());
   await setSetting("director_cache", { at: Date.now(), report });
   return report;

@@ -1,4 +1,6 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
+import { adsReport, adSource } from "../src/lib/ads";
+import { readTabsCached } from "../src/lib/director";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
 
 let fail = 0;
@@ -110,5 +112,67 @@ eq("alerts red first", al[0].level, "red");
 eq("alerts include EMI overdue + complaints + whatsapp", ["EMI overdue: CHOLA", "complaints", "WhatsApp"].every((k) => al.some((a) => a.text.includes(k))), true);
 eq("alert: low calls at 3 PM", al.some((a) => a.text.startsWith("Bhoomika: aaj sirf 3 calls")), true);
 
-console.log(fail ? `RESULT: FAIL (${fail})` : "RESULT: PASS");
-process.exit(fail ? 1 : 0);
+// Ads: Website Leads sheet (Google/website) + telecaller "Website Leads" tab (Meta), matched by mobile.
+const webSheet = [
+  ["Received", "Lead ID", "Customer Name", "Mobile", "Area / City", "Type", "Solar for", "Monthly bill", "Message", "Source", "Page", "gclid", "Status", "Transferred to", "Remarks"],
+  ["22/11/2026 2:36 am", "", "Rahul", "9216997985", "", "", "", "", "", "Instagram ad", "/", "", "Duplicate", "", ""],
+  ["03/12/2026 12:40:50", "WEB-014", "Magan", "9468609527", "", "", "", "", "", "Google ad", "/", "x", "Transferred", "", ""],
+  ["05/12/2026 19:24:29", "WEB-017", "Hari", "9928615915", "", "", "", "", "", "Website", "/", "", "Transferred", "", ""],
+  ["12/12/2026 12:33:49", "WEB-021", "Kuldeep", "7023370107", "", "", "", "", "", "Google ad", "/", "x", "Transferred", "", ""],
+];
+const tcWeb = [
+  ["Received", "Name", "Mobile", "Segment", "Bill", "City", "Message", "Source", "Page", "gclid", "Dialer status (auto)"],
+  ["05/12/2026 12:52", "TEST Zapier (company number)", "8619495060", "Home", "", "", "(ig)", "Meta ad (A1)", "", "", "Test row"],
+  ["05/12/2026 19:29", "Mahesh", "9782570095", "Home", "", "302017", "Apna ghar: Haan · Quality: Achhi · (fb)", "Meta ad (B2)", "", "", "Dialer mein: META-046"],
+  ["05/12/2026 20:39", "Mdnlal", "17877702555", "Home", "", "", "Quality: Kamzor – pehle service area/doori confirm karo", "Meta ad (B2)", "", "", "Galat number – dialer mein nahi"],
+  ["06/12/2026 19:53", "Pravindar", "+91 94142 29699", "Home", "", "", "Quality: Achhi", "Meta ad (A1)", "", "", "Dialer mein: META-047"],
+  ["20/11/2026 10:00", "Old", "9000011111", "Home", "", "", "", "Meta ad (A1)", "", "", ""],
+];
+const call2 = [head,
+  row({ "Call Date": "05/12/2026", Mobile: "9782570095", "Call Outcome": "Connected", "Lead Status": "Meeting fixed" }),
+  row({ "Call Date": "07/12/2026", Mobile: "9414229699", "Call Outcome": "Not answered" }),
+  row({ "Call Date": "04/12/2026", Mobile: "9468609527", "Call Outcome": "Connected", "Lead Status": "Hot" }),
+];
+const fv2 = [fvHead, ["06/12/2026", "Tushar", "META-046", "Mahesh", "9782570095", "Jaipur", "Domestic", "Telecalling", "Order", "5", "Rs 290,000", "Rs 20,000"]];
+const spend = [["Date", "Platform", "Campaign", "Spend (Rs)", "Clicks", "Impressions"], ["01/12/2026", "Meta", "Qualified form", "150"], ["05/12/2026", "Meta", "Qualified form", "150"], ["05/12/2026", "Google Ads", "Search Jaipur", "400"], ["10/11/2026", "Meta", "old", "999"]];
+const ad = adsReport({ leadTabs: [webSheet, tcWeb], calling: [calling, call2], fieldVisits: fv2, spend }, today);
+const meta = ad.month.find((x) => x.source === "Meta")!, google = ad.month.find((x) => x.source === "Google")!, web = ad.month.find((x) => x.source === "Website")!;
+eq("source names", [adSource("Instagram ad"), adSource("Meta ad (B2)"), adSource("Google ad"), adSource("Website"), adSource("Referral")], ["Meta", "Meta", "Google", "Website", null]);
+eq("meta month: 3 leads (test, duplicate, Nov dropped), 1 junk", [meta.leads, meta.junk, meta.called, meta.connected, meta.meetings, meta.orders, meta.kw], [3, 1, 2, 1, 1, 1, 5]);
+eq("meta spend + costs (Nov spend not counted)", [meta.spend, meta.cpl, meta.costPerMeeting, meta.costPerOrder], [300, 100, 300, 300]);
+eq("google: 2 leads, 1 called/qualified, cost per lead 200", [google.leads, google.called, google.qualified, google.spend, google.cpl, google.costPerMeeting], [2, 1, 1, 400, 200, null]);
+eq("website: 1 lead, no spend", [web.leads, web.spend, web.cpl], [1, 0, null]);
+eq("speed: meta median days to first call", meta.speedDays, 1);
+eq("ad-wise rows (spend 'Qualified form' has no tag -> own Meta row)", ad.ads.map((x) => [x.ad, x.leads, x.spend]), [["Google ad", 2, 400], ["Meta B2", 2, 0], ["Website /", 1, 0], ["Meta A1", 1, 0], ["Meta", 0, 300]]);
+const adT = adsReport({ leadTabs: [tcWeb], calling: [call2], fieldVisits: fv2, spend: [["Date", "Platform", "Campaign / Ad", "Spend (Rs)"], ["05/12/2026", "Meta", "B2 – RT – Reel 14 Feb 709 units", "500"], ["06/12/2026", "Meta", "A3 – Reel PM Surya Ghar subsidy", "168.2"]] }, today);
+eq("ad-wise spend by tag + cost per meeting", adT.ads.map((x) => [x.ad, x.leads, x.spend, x.costPerMeeting]), [["Meta B2", 2, 500, 500], ["Meta A1", 1, 0, null], ["Meta A3", 0, 168, null]]);
+eq("uncalled (not junk, 14 days): Kuldeep today, Hari 7 days", ad.uncalled.map((u) => [u.name, u.days]), [["Hari", 7], ["Kuldeep", 0]]);
+eq("daily leads today", ad.daily[29], { date: today, Meta: 0, Google: 1, Website: 0 });
+eq("spend daily 5 Dec", ad.spendDaily.find((d) => d.date === "2026-12-05"), { date: "2026-12-05", Meta: 150, Google: 400 });
+eq("total", [ad.total.leads, ad.total.spend, ad.spendTab, ad.spendRows], [6, 700, true, 3]);
+eq("no spend tab", adsReport({ leadTabs: [webSheet], calling: [], fieldVisits: [], spend: null }, today).spendTab, false);
+const rep2 = { ...rep, ads: ad } as unknown as DirectorReport;
+eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.startsWith("1 ad leads ko 1 din")), true);
+
+// Sheet cache: unchanged sheet (same modifiedTime, same day) is not read again.
+(async () => {
+  let reads = 0, mod = "2026-12-12T09:00:00Z", day = today;
+  const deps = { modified: async () => mod, read: async () => (reads++, { ok: true as const, tabs: { A: [["x", String(reads)]] } }), today: () => day };
+  const st = { fromCache: 0, read: 0 };
+  const r1 = await readTabsCached("sheetX", ["A"], st, deps);
+  const r2 = await readTabsCached("sheetX", ["A"], st, deps);
+  eq("cache: second read comes from cache", [reads, st.fromCache, r1.ok && r2.ok && r2.tabs.A[0][1]], [1, 1, "1"]);
+  mod = "2026-12-12T09:05:00Z";
+  const r3 = await readTabsCached("sheetX", ["A"], st, deps);
+  eq("cache: changed sheet is read again", [reads, r3.ok && r3.tabs.A[0][1]], [2, "2"]);
+  day = "2026-12-13";
+  await readTabsCached("sheetX", ["A"], st, deps);
+  eq("cache: new day reads again", reads, 3);
+  const noMod = { ...deps, modified: async () => null };
+  await readTabsCached("sheetX", ["A"], st, noMod);
+  await readTabsCached("sheetX", ["A"], st, noMod);
+  eq("cache: Drive unknown = always read", reads, 5);
+  eq("cache: other tabs list = other entry", (await readTabsCached("sheetX", ["A", "B"], st, { ...deps, modified: async () => mod })).ok && reads, 6);
+  console.log(fail ? `RESULT: FAIL (${fail})` : "RESULT: PASS");
+  process.exit(fail ? 1 : 0);
+})();

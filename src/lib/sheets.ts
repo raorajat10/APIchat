@@ -65,3 +65,24 @@ export async function readTabs(spreadsheetId: string, tabs: string[]): Promise<{
     return { ok: false, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
   }
 }
+
+// Last change time of a Drive file (a Google Sheet), for caching: a sheet whose
+// modifiedTime has not moved does not need to be read again. Needs the file to
+// be shared with the service account (Viewer is enough). null = unknown.
+export async function sheetModifiedTime(fileId: string): Promise<string | null> {
+  if (!sheetReaderConfigured()) return null;
+  try {
+    const client = new JWT({
+      email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      key: privateKey(),
+      scopes: ["https://www.googleapis.com/auth/drive.metadata.readonly"],
+    });
+    const res = await client.request<{ modifiedTime?: string }>({
+      url: "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?fields=modifiedTime&supportsAllDrives=true",
+      timeout: 10000,
+    });
+    return res.data.modifiedTime ?? null;
+  } catch {
+    return null;
+  }
+}

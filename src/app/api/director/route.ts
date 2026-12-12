@@ -32,6 +32,7 @@ export const PUT = route(async ({ body, user }) => {
     salesSheet: id(body.salesSheet),
     loanSheet: id(body.loanSheet),
     complaintSheet: id(body.complaintSheet),
+    adsSheet: id(body.adsSheet),
     access: (Array.isArray(body.access) ? body.access : []).map(Number).filter((x: number) => Number.isInteger(x) && x > 0),
   };
   await setSetting("director", config);

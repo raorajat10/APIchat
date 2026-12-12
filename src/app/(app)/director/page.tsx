@@ -29,7 +29,7 @@ export default function Director() {
   return (
     <Page
       title="Director Dashboard"
-      sub={r ? `Sarvatra Energy · ${new Date(r.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} ka data · har 5 min mein apne aap update` : "Data aa raha hai..."}
+      sub={r ? `Sarvatra Energy · ${new Date(r.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })} ka data · har 5 min mein apne aap update${r.cache ? ` · ${r.cache.read} sheet nayi padhi, ${r.cache.fromCache} bina badlav (cache se)` : ""}` : "Data aa raha hai..."}
       actions={
         <div className="flex gap-2">
           <Button kind="ghost" onClick={refresh} disabled={busy}>{busy ? "Update ho raha..." : "↻ Abhi update"}</Button>
@@ -202,7 +202,11 @@ function Report({ r }: { r: DirectorReport }) {
         {!r.whatsapp.live ? <p className="mt-2 text-xs text-amber-700">Test mode: WhatsApp live nahi hai.</p> : null}
       </Section>
 
-      <Section title="5. Complaints" note="Complaint Desk sheet se.">
+      <Section title="5. Ads: Meta + Google" note="Ad leads (Website Leads sheet + telecaller sheets) ko mobile number se calling aur Field Visits se milaya. Kharcha 'Ad Spend' tab se.">
+        {!r.ads ? <Empty text="Website Leads sheet abhi nahi padhi ja saki (upar 'Dhyan dein' dekhein)." /> : <Ads a={r.ads} />}
+      </Section>
+
+      <Section title="6. Complaints" note="Complaint Desk sheet se.">
         {!r.complaints.configured ? (
           <Empty text="Complaint Desk abhi bana nahi hai. Banne ke baad Settings mein uski sheet ka link daalte hi yahan open / late complaints dikhengi." />
         ) : !r.complaints.ok ? <Empty text="Complaint sheet nahi padhi ja saki." /> : (
@@ -216,6 +220,67 @@ function Report({ r }: { r: DirectorReport }) {
           </>
         )}
       </Section>
+    </div>
+  );
+}
+
+const SRC_COLOR: Record<string, string> = { Meta: "#257de0", Google: "#f47230", Website: "#00b894" };
+const money = (n: number | null) => (n === null ? "—" : inr(n));
+
+function Ads({ a }: { a: NonNullable<DirectorReport["ads"]> }) {
+  const t = a.total;
+  const labels = a.daily.map((d) => dd(d.date));
+  const hasSpend = a.spendDaily.some((d) => d.Meta || d.Google);
+  return (
+    <div className="space-y-5">
+      <FlowLine steps={[
+        { label: "Ad leads", value: t.leads, sub: t.junk ? `${t.junk} kamzor/galat` : undefined },
+        { label: "Call hui", value: t.called },
+        { label: "Connected", value: t.connected },
+        { label: "Qualified", value: t.qualified },
+        { label: "Meeting / visit", value: t.meetings },
+        { label: "Order", value: t.orders, sub: `${t.kw.toFixed(1)} kW` },
+      ]} />
+      <div className="grid gap-3 md:grid-cols-3">
+        {a.month.map((m) => (
+          <div key={m.source} className="rounded-xl border border-line p-3">
+            <div className="mb-2 flex items-center gap-2 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: SRC_COLOR[m.source] }} />{m.source === "Website" ? "Website (bina ad)" : m.source + " ads"}<span className="ml-auto text-xs font-normal text-mute">is mahine</span></div>
+            <Row label="Leads">{m.leads}{m.junk ? <span className="text-xs text-mute"> ({m.junk} kamzor)</span> : null}</Row>
+            <Row label="Call hui">{m.called}{m.leads ? <span className="text-xs text-mute"> ({pct(m.called, m.leads)}%)</span> : null}</Row>
+            <Row label="Meeting / visit">{m.meetings}</Row>
+            <Row label="Order">{m.orders}</Row>
+            {m.source !== "Website" ? (
+              <>
+                <Row label="Kharcha">{m.spend ? inr(m.spend) : <span className="text-xs text-accent">bhara nahi</span>}</Row>
+                <Row label="Cost / lead">{money(m.cpl)}</Row>
+                <Row label="Cost / meeting">{money(m.costPerMeeting)}</Row>
+                <Row label="Cost / order">{money(m.costPerOrder)}</Row>
+              </>
+            ) : null}
+            <Row label="Lead se call (din)">{m.speedDays === null ? "—" : m.speedDays === 0 ? "usi din" : m.speedDays + " din"}</Row>
+          </div>
+        ))}
+      </div>
+      <div className="grid gap-5 lg:grid-cols-2">
+        <ChartBox title="Roz ki ad leads (30 din)"><LineChart labels={labels} series={(["Meta", "Google", "Website"] as const).map((k) => ({ name: k, values: a.daily.map((d) => d[k]), color: SRC_COLOR[k] }))} /></ChartBox>
+        <ChartBox title="Roz ka ads kharcha (30 din)">
+          {hasSpend ? (
+            <LineChart labels={labels} format={inr} series={(["Meta", "Google"] as const).map((k) => ({ name: k, values: a.spendDaily.map((d) => d[k]), color: SRC_COLOR[k] }))} />
+          ) : (
+            <Empty text={a.spendTab ? "'Ad Spend' tab khaali hai. Zapier roz subah 9:15 baje kal ka Meta + Google kharcha yahan bhar deta hai; bharte hi line chart aur cost per lead / meeting dikhega." : "Website Leads sheet mein 'Ad Spend' tab nahi mila."} />
+          )}
+        </ChartBox>
+      </div>
+      <div className="grid gap-5 lg:grid-cols-2">
+        <div>
+          <h3 className="mb-2 text-xs font-semibold text-mute">AD / CAMPAIGN WISE (is mahine)</h3>
+          <List empty="Is mahine abhi koi ad lead nahi." rows={a.ads.map((x) => [x.ad, `${x.spend ? inr(x.spend) + " · " : ""}${x.leads} leads · ${x.called} call · ${x.meetings} meeting${x.costPerMeeting ? " · " + inr(x.costPerMeeting) + "/meeting" : ""}`, <span key="o" className={x.orders ? "font-semibold text-emerald-700" : x.spend && !x.leads ? "font-semibold text-accent" : "text-mute"}>{x.spend && !x.leads ? "0 lead" : x.orders + " order"}</span>])} />
+        </div>
+        <div>
+          <h3 className="mb-2 text-xs font-semibold text-mute">AD LEADS JINHE CALL NAHI HUI (14 din)</h3>
+          <List empty="Saari ad leads ko call ho chuki hai. 👍" rows={a.uncalled.map((u) => [u.name || "—", `${u.ad} · ${dmy(u.date)}`, <span key="d" className={u.days >= 1 ? "font-semibold text-accent" : "text-mute"}>{u.days ? u.days + " din se" : "aaj"}</span>])} />
+        </div>
+      </div>
     </div>
   );
 }
@@ -322,6 +387,7 @@ function Settings({ config, managers, onClose, onDone }: { config: DirectorConfi
         </div>
         <Field label="Tushar ki TL sales sheet"><input className={inputCls} value={c.salesSheet} onChange={(e) => setC({ ...c, salesSheet: e.target.value })} /></Field>
         <Field label="Loan Manager sheet"><input className={inputCls} value={c.loanSheet} onChange={(e) => setC({ ...c, loanSheet: e.target.value })} /></Field>
+        <Field label="Website Leads sheet (ads; tab 'Ad Spend' mein kharcha)"><input className={inputCls} value={c.adsSheet ?? ""} onChange={(e) => setC({ ...c, adsSheet: e.target.value })} /></Field>
         <Field label="Complaint Desk sheet (banne ke baad)"><input className={inputCls} value={c.complaintSheet} onChange={(e) => setC({ ...c, complaintSheet: e.target.value })} placeholder="Khaali = abhi nahi" /></Field>
         <div>
           <div className="mb-1 text-xs font-medium text-mute">Kaun dekh sakta hai (admin hamesha). Koi tick nahi = har manager.</div>
