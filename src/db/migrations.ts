@@ -214,4 +214,14 @@ CREATE INDEX IF NOT EXISTS campaign_recipients_rcs_msg_idx ON campaign_recipient
 CREATE INDEX IF NOT EXISTS campaign_recipients_rcs_sent_idx ON campaign_recipients (contact_id, rcs_sent_at) WHERE rcs_sent_at IS NOT NULL;
 `,
   },
+  {
+    // Auto campaign fail rules (failRules.ts): the "WhatsApp nahi" mark
+    // (131026 twice; the stage is not changed) and each run's breakdown
+    // (fresh / retarget / held back because of failures) for /auto.
+    id: 9,
+    sql: `
+ALTER TABLE contacts ADD COLUMN IF NOT EXISTS no_whatsapp_at TIMESTAMPTZ;
+ALTER TABLE auto_runs ADD COLUMN IF NOT EXISTS stats JSONB;
+`,
+  },
 ];

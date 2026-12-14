@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, phone, useLoad, when } from "@/components/ui";
 
-type Lead = { id: number; wa_id: string; name: string; profile_name: string; area: string; source: string; stage: string; opt_in: boolean; brochure_sent_at: string | null; last_message_at: string | null; assigned_name: string | null };
+type Lead = { id: number; wa_id: string; name: string; profile_name: string; area: string; source: string; stage: string; opt_in: boolean; brochure_sent_at: string | null; no_whatsapp_at: string | null; last_message_at: string | null; assigned_name: string | null };
 type Me = { stages: string[]; user: { role: string } };
 
 export default function Leads() {
@@ -29,7 +29,7 @@ export default function Leads() {
                 <td className="px-3 py-2 font-medium">{l.name || l.profile_name || "-"}</td>
                 <td className="whitespace-nowrap px-3 py-2 tabular-nums">{phone(l.wa_id)}</td>
                 <td className="px-3 py-2">{l.area || "-"}</td>
-                <td className="px-3 py-2"><Badge>{l.stage}</Badge></td>
+                <td className="whitespace-nowrap px-3 py-2"><Badge>{l.stage}</Badge>{l.no_whatsapp_at && <span title="Is number par WhatsApp message 2 baar deliver nahi hua (131026). Auto campaign 60 din tak nahi bhejega."> <Badge tone="bg-red-100 text-red-700">WhatsApp nahi</Badge></span>}</td>
                 <td className="px-3 py-2">{l.opt_in ? <Badge tone="bg-emerald-100 text-emerald-700">Haan</Badge> : <Badge>Nahi</Badge>}</td>
                 <td className="whitespace-nowrap px-3 py-2">{l.brochure_sent_at ? <Badge tone="bg-sky-100 text-sky-700">Haan · {new Date(l.brochure_sent_at).toLocaleDateString("en-IN", { day: "2-digit", month: "short", timeZone: "Asia/Kolkata" })}</Badge> : <span className="text-mute">Nahi</span>}</td>
                 <td className="px-3 py-2 text-mute">{l.source || "-"}</td>

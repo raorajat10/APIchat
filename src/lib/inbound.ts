@@ -1,4 +1,5 @@
 import { one, q } from "@/db";
+import { markNoWhatsapp } from "./failRules";
 import { Effect, FlowState, runFlow } from "./flow";
 import { COUNTED, REASONS, botGuard } from "./limits";
 import { Contact, logEvent, normalizeWaId, sendToContact } from "./messaging";
@@ -54,6 +55,12 @@ async function handleStatus(s: WaStatus): Promise<boolean> {
   await q("UPDATE messages SET status = $2, error = $3 WHERE id = $1", [row.id, s.status, err ? `${err.code ?? ""} ${err.title ?? err.message ?? ""}`.trim() : ""]);
   if (s.status === "failed") {
     await q("UPDATE campaign_recipients SET status = 'failed', error = $2 WHERE wa_message_id = $1", [s.id, err?.title ?? "failed"]);
+    // 131026 (number not on WhatsApp): the second one in a row sets the
+    // "WhatsApp nahi" mark (failRules.ts). The stage is not changed.
+    if (err?.code === 131026) {
+      const m = await one<{ contact_id: number }>("SELECT contact_id FROM messages WHERE id = $1", [row.id]);
+      if (m) await markNoWhatsapp(m.contact_id).catch((e) => console.error("no-whatsapp mark failed", e));
+    }
     // 131050: the customer turned off marketing messages from us inside WhatsApp.
     // Treat it like STOP so no campaign is sent to them again.
     if (err?.code === 131050) {

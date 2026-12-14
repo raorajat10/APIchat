@@ -4,7 +4,8 @@
 // days, old leads only if interested, and the higher weekly limit for leads
 // who engaged. Prints RESULT: PASS or RESULT: FAIL.
 import { one, q } from "../src/db";
-import { autoTick, getAutoSettings, pairFor, pickLeads, syncAllSheets } from "../src/lib/autoCampaign";
+import { autoTick, getAutoSettings, pairFor, pickLeads, planLeads, syncAllSheets } from "../src/lib/autoCampaign";
+import { markNoWhatsapp } from "../src/lib/failRules";
 import { campaignTick } from "../src/lib/campaigns";
 import { DEFAULT_DIRECTOR } from "../src/lib/director";
 import { getSetting, setSetting } from "../src/lib/settings";
@@ -110,8 +111,60 @@ async function sheetSources() {
   check("share hint is plain", sheetErrorHint("Charu ki sheet", "Request failed with status code 403").includes("Viewer share nahi hai"));
 }
 
+// Failed numbers are not picked again every morning (bug of 14 Dec 2026:
+// a failed message did not count, so the 41 never-delivered numbers came first
+// every day). 131026 twice = out 60 days + "WhatsApp nahi"; 131049 = 7 days
+// (3 in a row = 30); 130472 / 131000 = 3 days; never-tried leads come first.
+async function failRules() {
+  const mk = async (mobile: string) =>
+    (await one<{ id: number }>("INSERT INTO contacts (wa_id, name, stage, sheet_qualified, telecaller) VALUES ($1, 'F', 'Qualified', TRUE, 'Bhoomika') RETURNING id", ["91" + mobile]))!.id;
+  const fail = (id: number, daysAgo: number, error: string) =>
+    q("INSERT INTO messages (contact_id, direction, type, body, status, error, sent_by, created_at) VALUES ($1, 'out', 'template', 'x', 'failed', $2, 'campaign: Auto', now() - ($3 || ' days')::interval)", [id, error, String(daysAgo)]);
+  const shift = (id: number, days: number) => q("UPDATE messages SET created_at = created_at - ($2 || ' days')::interval WHERE contact_id = $1", [id, String(days)]);
+  const UND = "131026 Message undeliverable", ECO = "131049: This message was not delivered to maintain healthy ecosystem engagement.";
+  const und2 = await mk("9300000001"), und1 = await mk("9300000002"), eco = await mk("9300000003"), eco3 = await mk("9300000004");
+  const exp = await mk("9300000005"), gen = await mk("9300000006"), fresh = await mk("9300000007");
+  await fail(und2, 2, UND); await fail(und2, 1, UND);
+  await fail(und1, 4, UND);
+  await fail(eco, 1, ECO);
+  for (const d of [24, 16, 8]) await fail(eco3, d, ECO);
+  await fail(exp, 2, "130472 User's number is part of an experiment");
+  await fail(gen, 4, "131000 Something went wrong");
+  const s = await getAutoSettings();
+  const plan = async () => (await planLeads(s, 100000));
+  let p = await plan();
+  const has = (id: number) => p.ids.includes(id);
+  check("fail: 131026 twice is not picked the next day", !has(und2), p.ids);
+  await markNoWhatsapp();
+  const u = await one<{ no_whatsapp_at: string | null; stage: string }>("SELECT no_whatsapp_at, stage FROM contacts WHERE id = $1", [und2]);
+  check("fail: 131026 twice gets 'WhatsApp nahi', stage unchanged", !!u?.no_whatsapp_at && u.stage === "Qualified", u);
+  check("fail: 131026 once, 4 days ago: tried again", has(und1));
+  check("fail: 131049 yesterday is held back", !has(eco));
+  check("fail: 131049 three times in a row: still held after 8 days (30-day rule)", !has(eco3));
+  check("fail: 130472 two days ago held, 131000 four days ago picked", !has(exp) && has(gen));
+  check("fail: held-back counts by reason", p.stats.held.undeliverable >= 1 && p.stats.held.ecosystem >= 2 && p.stats.held.retry >= 1, p.stats);
+  check("fail: a never-tried lead comes before leads whose last try failed", has(fresh) && p.ids.indexOf(fresh) < p.ids.indexOf(und1) && p.ids.indexOf(fresh) < p.ids.indexOf(gen), p.ids);
+  check("fail: every never-tried lead is ahead of every failed-retry lead", p.ids.slice(0, p.stats.fresh).every((id) => ![und1, gen].includes(id)) && p.stats.retry >= 2, p.stats);
+  await shift(eco, 7);
+  await shift(exp, 2);
+  p = await plan();
+  check("fail: 131049 is picked again after 7 days", has(eco), p.ids);
+  check("fail: 130472 is picked again after 3 days", has(exp));
+  await shift(und2, 57); // last failure now 58 days ago
+  p = await plan();
+  check("fail: 131026 twice still out at 60 days", !has(und2));
+  await shift(und2, 3); // 61 days ago
+  p = await plan();
+  await markNoWhatsapp();
+  const u2 = await one<{ no_whatsapp_at: string | null }>("SELECT no_whatsapp_at FROM contacts WHERE id = $1", [und2]);
+  check("fail: after 60 days tried again, mark cleared", has(und2) && !u2?.no_whatsapp_at, u2);
+  // Clean up so later checks see only their own leads.
+  await q("DELETE FROM contacts WHERE id = ANY($1::int[])", [[und2, und1, eco, eco3, exp, gen, fresh]]);
+}
+
 async function main() {
   rules();
+  await failRules();
 
   const calling = [
     ["Bhoomika: Daily Call Log"], ["", "Dials"], ["Today", "0"], ["Target", "120"], ["Rule: ..."], HEAD,

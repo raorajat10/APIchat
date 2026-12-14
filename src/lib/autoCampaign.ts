@@ -1,5 +1,6 @@
 import { one, q } from "@/db";
 import { ELIGIBLE } from "./campaigns";
+import { FAIL_CTES, markNoWhatsapp } from "./failRules";
 import { logEvent } from "./messaging";
 import { appUrl, getSetting, setSetting } from "./settings";
 import { SheetSource, SyncResult, syncSheets } from "./sheetLeads";
@@ -15,10 +16,12 @@ import { sheetReaderConfigured } from "./sheets";
 // message (quiet hours, daily cap, weekly limit, opted out / wrong number).
 //
 // Who is picked, best first:
-//   1. new qualified leads that never got a campaign (interested ones first);
-//   2. retargeting: leads whose last campaign was `retargetDays` ago or more
-//      (`engagedRetargetDays` for a lead who wrote or pressed a button in the
-//      last 30 days), oldest first.
+//   1. new qualified leads that were never sent a campaign (interested first);
+//   2. retargeting: leads whose last delivered campaign was `retargetDays` ago
+//      or more (`engagedRetargetDays` for a lead who wrote or pressed a button
+//      in the last 30 days), oldest try first; a lead whose last try failed
+//      comes after the others and waits as failRules.ts says (131026 twice =
+//      60 days + "WhatsApp nahi", 131049 = 7 / 30 days, others 3 days).
 // Never: a booked visit, quote sent, converted, paused ("अभी नहीं"), opted out,
 // wrong number, or a sheet verdict of not qualified. A lead older than
 // `oldLeadDays` is picked only if it is interested (Hot / Warm in the sheet,
@@ -144,28 +147,55 @@ async function freshPair(day: string, templates: AutoTemplate[], ids: number[]):
 // A lead "engaged" if it wrote or pressed a button in the last 30 days.
 export const ENGAGED = `EXISTS (SELECT 1 FROM messages mi WHERE mi.contact_id = c.id AND mi.direction = 'in' AND mi.created_at > now() - interval '30 days')`;
 
+// What a morning run picks and why. fresh = never tried; retarget = tried
+// before (retry = of those, the last try failed); held = would be picked but
+// a recent failure holds it back (failRules.ts), by reason.
+export type AutoPlanStats = { fresh: number; retarget: number; retry: number; held: { undeliverable: number; ecosystem: number; retry: number } };
+export type AutoPlan = { ids: number[]; stats: AutoPlanStats };
+
 // Leads for today's morning run, best first (see the top of this file).
-export async function pickLeads(s: AutoSettings, limit = s.perDay): Promise<number[]> {
-  const rows = await q<{ id: number }>(
-    `WITH last AS (
-       SELECT contact_id, max(created_at) AS at FROM messages
-       WHERE direction = 'out' AND sent_by LIKE 'campaign:%' AND status <> 'failed' GROUP BY contact_id
-     )
-     SELECT c.id FROM contacts c LEFT JOIN last l ON l.contact_id = c.id
+// A failed campaign message counts as a try: the lead waits as failRules.ts
+// says, and leads never tried always come before leads that were.
+export async function planLeads(s: AutoSettings, limit = s.perDay): Promise<AutoPlan> {
+  const rows = await q<{ id: number; tried: boolean; failed_last: boolean; held: string | null }>(
+    `WITH ${FAIL_CTES}
+     SELECT c.id, fb.contact_id IS NOT NULL AS tried,
+       COALESCE(fb.fail_at > COALESCE(fb.ok_at, '-infinity'::timestamptz), FALSE) AS failed_last,
+       CASE WHEN fb.blocked_until > now() THEN fb.block_kind END AS held
+     FROM contacts c LEFT JOIN fb ON fb.contact_id = c.id
      CROSS JOIN LATERAL (SELECT ${ENGAGED} AS engaged) e
      WHERE ${ELIGIBLE}
        AND (c.sheet_qualified OR (c.sheet_status = '' AND c.stage IN ('Qualified', 'Interested', 'Hot')))
        AND c.stage NOT IN ('Visit booked', 'Quote sent', 'Converted', 'Not now')
        AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.contact_id = c.id AND v.status IN ('booked', 'confirmed') AND v.visit_date >= (now() AT TIME ZONE 'Asia/Kolkata')::date)
-       AND (l.at IS NULL OR l.at < now() - (CASE WHEN e.engaged THEN $1 ELSE $2 END || ' days')::interval)
+       AND (fb.ok_at IS NULL OR fb.ok_at < now() - (CASE WHEN e.engaged THEN $1 ELSE $2 END || ' days')::interval)
        AND (COALESCE(c.lead_date, c.created_at::date) >= (now() AT TIME ZONE 'Asia/Kolkata')::date - $3::int
             OR c.sheet_interested OR c.stage IN ('Interested', 'Hot') OR e.engaged)
-     ORDER BY (l.at IS NULL) DESC, e.engaged DESC, (c.sheet_interested OR c.stage IN ('Interested', 'Hot')) DESC,
-       l.at ASC NULLS FIRST, COALESCE(c.lead_date, c.created_at::date) DESC, c.id
-     LIMIT $4`,
-    [String(s.engagedRetargetDays), String(s.retargetDays), s.oldLeadDays, Math.max(0, limit)],
+     ORDER BY (fb.contact_id IS NULL) DESC, e.engaged DESC, (c.sheet_interested OR c.stage IN ('Interested', 'Hot')) DESC,
+       COALESCE(fb.fail_at > COALESCE(fb.ok_at, '-infinity'::timestamptz), FALSE) ASC,
+       GREATEST(fb.ok_at, fb.fail_at) ASC NULLS FIRST, COALESCE(c.lead_date, c.created_at::date) DESC, c.id`,
+    [String(s.engagedRetargetDays), String(s.retargetDays), s.oldLeadDays],
   );
-  return rows.map((r) => r.id);
+  const stats: AutoPlanStats = { fresh: 0, retarget: 0, retry: 0, held: { undeliverable: 0, ecosystem: 0, retry: 0 } };
+  const ids: number[] = [];
+  for (const r of rows) {
+    if (r.held) {
+      stats.held[r.held as keyof AutoPlanStats["held"]]++;
+      continue;
+    }
+    if (ids.length >= Math.max(0, limit)) continue;
+    ids.push(r.id);
+    if (!r.tried) stats.fresh++;
+    else {
+      stats.retarget++;
+      if (r.failed_last) stats.retry++;
+    }
+  }
+  return { ids, stats };
+}
+
+export async function pickLeads(s: AutoSettings, limit = s.perDay): Promise<number[]> {
+  return (await planLeads(s, limit)).ids;
 }
 
 async function makeCampaign(name: string, t: AutoTemplate, language: string, ids: number[], whatsappOff = false): Promise<number> {
@@ -191,7 +221,7 @@ async function makeRcsOnlyCampaign(name: string, t: AutoTemplate, language: stri
   return c!.id;
 }
 
-export type AutoTickResult = { ran?: "morning" | "evening"; picked?: number; note?: string; sync?: SyncResult[] };
+export type AutoTickResult = { ran?: "morning" | "evening"; picked?: number; note?: string; sync?: SyncResult[]; stats?: AutoPlanStats };
 
 // Called often (every app tick); does something at most twice a day. The
 // auto_runs row (day, slot) is claimed first, so two servers never both run.
@@ -208,13 +238,14 @@ export async function autoTick(now: Date = new Date(), opts: { sync?: boolean } 
     if (!claimed) return {};
     let sync: SyncResult[] | undefined;
     if (opts.sync !== false && sheetReaderConfigured()) sync = await syncAllSheets(s);
-    const ids = await pickLeads(s);
+    await markNoWhatsapp().catch((e) => console.error("no-whatsapp mark failed", e));
+    const { ids, stats } = await planLeads(s);
     const [a] = await freshPair(day, s.templates, ids);
     const note = sync?.filter((r) => !r.ok).map((r) => `${r.sheet}: ${r.error}`).join("; ") ?? (sheetReaderConfigured() ? "" : "Sheet nahi padhi (service account set nahi)");
     const cid = ids.length ? await makeCampaign(`Auto ${label} subah · ${a.name}`, a, s.language, ids) : null;
-    await q("UPDATE auto_runs SET campaign_id = $3, contact_ids = $4, note = $5 WHERE day = $1 AND slot = $2", [day, "morning", cid, ids, ids.length ? note : "Koi qualified lead nahi mila. " + note]);
-    await logEvent(null, "auto_campaign", { day, slot: "morning", picked: ids.length, template: a.name });
-    return { ran: "morning", picked: ids.length, note, sync };
+    await q("UPDATE auto_runs SET campaign_id = $3, contact_ids = $4, note = $5, stats = $6::jsonb WHERE day = $1 AND slot = $2", [day, "morning", cid, ids, ids.length ? note : "Koi qualified lead nahi mila. " + note, JSON.stringify(stats)]);
+    await logEvent(null, "auto_campaign", { day, slot: "morning", picked: ids.length, template: a.name, ...stats });
+    return { ran: "morning", picked: ids.length, note, sync, stats };
   }
 
   // Not after 20:30: the quiet hours start at 21:00, and a run left for the

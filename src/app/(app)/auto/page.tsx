@@ -6,9 +6,23 @@ type Settings = {
   enabled: boolean; perDay: number; morning: string; evening: string; retargetDays: number; engagedRetargetDays: number; oldLeadDays: number; language: string;
   sheets: { name: string; id: string }[]; templates: { name: string; image: string }[];
 };
-type Run = { day: string; slot: string; note: string; picked: number; campaign_id: number | null; template_name: string | null; status: string | null; sent: number | null };
+type Plan = { fresh: number; retarget: number; retry: number; held: { undeliverable: number; ecosystem: number; retry: number } };
+type Run = { day: string; slot: string; note: string; stats: Plan | null; picked: number; campaign_id: number | null; template_name: string | null; status: string | null; sent: number | null };
 type Sync = { sheet: string; ok: boolean; error?: string; rows: number; qualified: number; interested: number; excluded: number };
-type Data = { settings: Settings; runs: Run[]; ready: number; counts: { telecaller: string; qualified: number; interested: number; total: number }[]; lastSync: { at: string; results: Sync[] } | null; sheetReader: boolean; serviceAccount: string };
+type Data = { settings: Settings; runs: Run[]; ready: number; plan: Plan; noWhatsapp: number; counts: { telecaller: string; qualified: number; interested: number; total: number }[]; lastSync: { at: string; results: Sync[] } | null; sheetReader: boolean; serviceAccount: string };
+
+const heldTotal = (p: Plan) => p.held.undeliverable + p.held.ecosystem + p.held.retry;
+const istToday = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+
+// Fresh / retarget / held back because of failures (failRules.ts), for one run.
+function PlanLine({ p }: { p: Plan }) {
+  return (
+    <span>
+      <b>{p.fresh}</b> naye · <b>{p.retarget}</b> retarget{p.retry ? <> (inme {p.retry} pichhli baar fail hue the)</> : null} · <b className={heldTotal(p) ? "text-accent" : ""}>{heldTotal(p)}</b> fail ki wajah se roke
+      {heldTotal(p) ? <span className="text-xs text-mute"> (WhatsApp nahi: {p.held.undeliverable}, Meta ne roka 131049: {p.held.ecosystem}, 3 din ruko: {p.held.retry})</span> : null}
+    </span>
+  );
+}
 
 // "RCS par bhi bhejein" for the auto campaign; shown only when RCS is on.
 function RcsTick() {
@@ -76,6 +90,16 @@ function Editor({ data, reload }: { data: Data; reload: () => void }) {
             <Field label="Purana lead (din)" hint="Isse purane ko sirf interested ho to"><input type="number" className={inputCls} value={f.oldLeadDays} onChange={(e) => set("oldLeadDays", Number(e.target.value))} /></Field>
           </div>
           <p className="rounded-lg bg-canvas px-3 py-2 text-sm">Abhi bhejne layak leads: <b>{data.ready}</b>. Kal subah inme se pehle <b>{Math.min(data.ready, f.perDay)}</b> jaayenge.</p>
+          {(() => {
+            const today = data.runs.find((r) => r.day === istToday() && r.slot === "morning" && r.stats);
+            return (
+              <div className="space-y-1 rounded-lg bg-canvas px-3 py-2 text-sm">
+                {today?.stats ? <p>Aaj subah: <PlanLine p={today.stats} /></p> : <p className="text-mute">Aaj subah ka run abhi nahi hua.</p>}
+                <p>Agla run (abhi ke hisaab se, roz {f.perDay}): <PlanLine p={data.plan} /></p>
+                <p className="text-xs text-mute">Fail hone par: &quot;Message undeliverable&quot; (131026) 2 baar = 60 din bahar aur lead par &quot;WhatsApp nahi&quot; ({data.noWhatsapp} leads); &quot;healthy ecosystem&quot; (131049) = 7 din, 3 baar lagataar = 30 din; baaki (130472, 131000) = 3 din. Naye lead hamesha pehle.</p>
+              </div>
+            );
+          })()}
           <div className="space-y-2">
             <div className="flex items-center justify-between"><h2 className="text-sm font-semibold">Telecallers ki sheets</h2><Button kind="ghost" onClick={readNow} disabled={busy}>{busy ? "Padh raha hai..." : "Sheet abhi padho"}</Button></div>
             {!data.sheetReader && <p className="rounded-lg bg-red-50 px-3 py-2 text-xs text-accent">Google service account set nahi hai, isliye sheet nahi padhi ja sakti. Vercel mein GOOGLE_SERVICE_ACCOUNT_EMAIL aur GOOGLE_PRIVATE_KEY bharein.</p>}
@@ -128,11 +152,11 @@ function Editor({ data, reload }: { data: Data; reload: () => void }) {
           <h2 className="text-sm font-semibold">Pichhle runs</h2>
           {!data.runs.length ? <p className="text-sm text-mute">Abhi koi run nahi hua.</p> : (
             <table className="w-full text-sm">
-              <thead><tr className="border-b border-line text-left text-xs text-mute">{["Din", "Kab", "Template", "Leads", "Gaye", "Status", "Note"].map((h) => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
+              <thead><tr className="border-b border-line text-left text-xs text-mute">{["Din", "Kab", "Template", "Leads", "Naye / retarget / roke", "Gaye", "Status", "Note"].map((h) => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
               <tbody>{data.runs.map((r) => (
                 <tr key={r.day + r.slot} className="border-b border-line last:border-0">
                   <td className="px-2 py-2">{r.day}</td><td className="px-2 py-2">{r.slot === "morning" ? "Subah" : "Shaam"}</td>
-                  <td className="px-2 py-2">{r.template_name ?? "-"}</td><td className="px-2 py-2">{r.picked}</td><td className="px-2 py-2">{r.sent ?? "-"}</td>
+                  <td className="px-2 py-2">{r.template_name ?? "-"}</td><td className="px-2 py-2">{r.picked}</td><td className="px-2 py-2 tabular-nums">{r.stats ? `${r.stats.fresh} / ${r.stats.retarget} / ${heldTotal(r.stats)}` : "-"}</td><td className="px-2 py-2">{r.sent ?? "-"}</td>
                   <td className="px-2 py-2">{r.status ? <Badge>{r.status}</Badge> : "-"}</td><td className="px-2 py-2 text-xs text-mute">{r.note}</td>
                 </tr>
               ))}</tbody>
