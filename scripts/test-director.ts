@@ -1,5 +1,5 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
-import { adsReport, adSource } from "../src/lib/ads";
+import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, costPer, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
 
@@ -153,6 +153,76 @@ eq("total", [ad.total.leads, ad.total.spend, ad.spendTab, ad.spendRows], [6, 700
 eq("no spend tab", adsReport({ leadTabs: [webSheet], calling: [], fieldVisits: [], spend: null }, today).spendTab, false);
 const rep2 = { ...rep, ads: ad } as unknown as DirectorReport;
 eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.startsWith("1 ad leads ko 1 din")), true);
+
+// ---------- Week-wise ads box (weeklyAds) ----------
+{
+  const T0 = "2026-12-17"; // Thursday
+  eq("week start: Thu -> Mon, Sun -> same Mon, Mon -> itself", [weekStart(T0), weekStart("2026-12-20"), weekStart("2026-12-14"), weekStart("2026-12-13")], ["2026-12-14", "2026-12-14", "2026-12-14", "2026-12-07"]);
+  const rg = adRanges(T0);
+  eq("ranges: default 4 full weeks + this week, last week Mon-Sun, this month", [rg.default, rg.lastWeek, rg.thisWeek.from, rg.last4, rg.thisMonth.from], [{ from: "2026-11-16", to: T0 }, { from: "2026-12-07", to: "2026-12-13" }, "2026-12-14", { from: "2026-11-16", to: "2026-12-13" }, "2026-12-01"]);
+  eq("IST sheet time 00:30 on a Monday belongs to that Monday's week", weekStart(adDate("14/12/2026 00:30")!), "2026-12-14");
+  eq("cost: divide by 0 or no spend = null, never 0 / Infinity", [costPer(100, 0), costPer(0, 5), costPer(300, 2)], [null, null, 150]);
+  eq("trend: cheaper = better, 25%+ dearer = worse, +10% = nothing", [trend(90, 100), trend(125, 100), trend(110, 100), trend(null, 100), trend(100, null)], ["better", "worse", null, null, null]);
+
+  const F = (o: Partial<AdLeadFact>): AdLeadFact => ({ date: "2026-12-01", source: "Meta", ad: "Meta A1", by: "Charu", junk: false, called: null, connected: false, qualified: false, meeting: false, meetingDate: null, fvEntry: false, visit: false, noResult: null, consultant: "", order: false, kw: 0, ...o });
+  const good = (date: string, o: Partial<AdLeadFact> = {}) => F({ date, called: date, connected: true, meeting: true, fvEntry: true, visit: true, ...o });
+  const clean = [good("2026-12-01"), good("2026-12-02"), good("2026-12-03")];
+  const S = (date: string, spend: number, source: "Meta" | "Google" = "Meta", ad = source === "Meta" ? "Meta A1" : "Google ad"): SpendFact => ({ date, source, ad, spend });
+  const run = (facts: AdLeadFact[], spend: SpendFact[] = [], from = rg.default.from, to = T0) => weeklyAds(facts, spend, from, to, T0);
+
+  const base = run(clean);
+  eq("clean data: no weakness, no slowness", [base.weak, base.slow], [[], []]);
+  eq("weeks Mon-Sun, newest first, last one cut at 'to'", base.views.all.weeks.map((w) => [w.start, w.end]), [["2026-12-14", T0], ["2026-12-07", "2026-12-13"], ["2026-11-30", "2026-12-06"], ["2026-11-23", "2026-11-29"], ["2026-11-16", "2026-11-22"]]);
+  const edge = run([F({ date: "2026-11-15" }), F({ date: "2026-11-16" }), F({ date: "2026-12-13" }), F({ date: "2026-12-14" }), F({ date: "2026-12-18" })], [S("2026-11-15", 999), S("2026-11-16", 100)]);
+  eq("range: lead / spend before 'from' or after 'to' not counted", [edge.views.all.total.leads, edge.views.all.total.spend], [3, 100]);
+  eq("Sunday lead in the old week, Monday lead in the new week", edge.views.all.weeks.slice(0, 2).map((w) => w.leads), [1, 1]);
+
+  // Cohort: a 17 Nov lead whose order came in December stays in the 16 Nov week.
+  const co = run([F({ date: "2026-11-17", called: "2026-11-17", meeting: true, meetingDate: "2026-12-02", fvEntry: true, visit: true, order: true, kw: 5 })], [S("2026-11-18", 3000)]);
+  const nov16 = co.views.all.weeks.find((w) => w.start === "2026-11-16")!;
+  eq("cohort: meeting / visit / order / kW in the lead's week", [nov16.meetings, nov16.visits, nov16.orders, nov16.kw, nov16.cpo], [1, 1, 1, 5, 3000]);
+  eq("cohort: December weeks get no order", co.views.all.weeks.filter((w) => w.start > "2026-11-16").reduce((a, w) => a + w.orders, 0), 0);
+  eq("ripening: week whose last day is under 21 days old (29 Nov = 18 days)", co.views.all.weeks.map((w) => w.ripening), [true, true, true, true, false]);
+  const z = run([], [S("2026-12-08", 500)]).views.all.weeks[1];
+  eq("week with spend but 0 leads: costs '—' (null)", [z.spend, z.cpl, z.cpm, z.cpo], [500, null, null, null]);
+  const tg = run([good("2026-11-24"), good("2026-12-01")], [S("2026-11-24", 100), S("2026-12-01", 200)]);
+  eq("week trend arrows vs the week before", [tg.views.Meta.weeks[2].trend.cpl, tg.views.Meta.weeks[3].trend.cpl], ["worse", null]);
+  const mg = run([...clean, good("2026-12-02", { source: "Google", ad: "Google ad" })], [S("2026-12-01", 300), S("2026-12-02", 100, "Google")]);
+  eq("toggle views: Sab / Meta / Google", [mg.views.all.total.leads, mg.views.Meta.total.leads, mg.views.Google.total.leads, mg.views.all.total.spend, mg.views.Google.total.cpl], [4, 3, 1, 400, 100]);
+
+  // Each weakness rule alone.
+  eq("weak: spend on an ad with 0 leads", run(clean, [S("2026-12-02", 500, "Meta", "Meta A3")]).weak, ["Meta A3: ₹500 kharcha, 0 lead"]);
+  eq("weak: ₹/lead 25%+ above last week", run([good("2026-11-24"), ...clean.slice(0, 1)], [S("2026-11-24", 100), S("2026-12-01", 200)]).weak, ["Meta ₹/lead 30 Nov – 06 Dec: ₹200, pichhle hafte ₹100 se 100% zyada"]);
+  eq("weak: ₹/lead +20% is fine", run([good("2026-11-24"), ...clean.slice(0, 1)], [S("2026-11-24", 100), S("2026-12-01", 120)]).weak, []);
+  eq("weak: junk above 30%", run([...clean, good("2026-12-04", { ad: "Meta B2", junk: true }), good("2026-12-04", { ad: "Meta B2", junk: true }), good("2026-12-04", { ad: "Meta B2" })]).weak, ["Meta B2: 3 mein se 2 leads kamzor / galat (67%)"]);
+  eq("weak: 1 junk in 4 (25%) is fine", run([...clean, good("2026-12-04", { junk: true })]).weak, []);
+  const g5 = Array.from({ length: 5 }, () => F({ date: "2026-12-02", source: "Google", ad: "Google ad", called: "2026-12-02" }));
+  eq("weak: 5+ leads, meetings under 10%", run([...clean, ...g5]).weak, ["Google ad: 5 leads, sirf 0 meeting (0%)"]);
+  eq("weak: week with spend, 0 meetings", run(clean, [S("2026-12-08", 300)]).weak, ["Meta 07 Dec – 13 Dec: ₹300 kharcha, ek bhi meeting nahi (hafta abhi pak raha hai)"]);
+  eq("weak: Meta ₹/meeting 2x Google", run([...clean, good("2026-12-02", { source: "Google", ad: "Google ad" })], [S("2026-12-01", 3000), S("2026-12-02", 400, "Google")]).weak, ["Meta ka ₹/meeting ₹1,000, Google (₹400) se 2.5 guna"]);
+
+  // Each slowness rule alone.
+  eq("slow: lead called after more than 1 day (with name)", run([...clean, good("2026-12-10", { called: "2026-12-13", by: "Bhoomika" })]).slow, ["1 ad leads ko 1 din ke andar call nahi hui (Bhoomika 1)"]);
+  eq("slow: today's uncalled lead is not late yet", run([...clean, F({ date: T0 })]).slow, []);
+  const lowCall = run([...clean, F({ date: "2026-12-05", by: "Priyanshi" }), F({ date: "2026-12-06", by: "Priyanshi" })]).slow;
+  eq("slow: called under 80% (overall + per telecaller)", [lowCall.includes("Sirf 60% ad leads ko call hui (3 / 5), kam se kam 80% chahiye"), lowCall.includes("Priyanshi: 2 ad leads mein se 0 ko call (0%)")], [true, true]);
+  eq("slow: 4 of 5 called (80%) is fine", run([...clean, good("2026-12-04"), F({ date: T0 })]).slow, []);
+  const sl = run([0, 1, 2].map((i) => good(`2026-12-0${i + 1}`, { called: `2026-12-0${i + 3}` }))).slow;
+  eq("slow: median lead -> first call over 1 day", [sl.includes("Lead aane se pehli call tak median 2 din (1 din se kam hona chahiye)"), sl.includes("Charu: lead se pehli call ka median 2 din")], [true, true]);
+  eq("slow: meeting fixed 3+ days ago, no Field Visits entry", run([...clean, F({ date: "2026-12-01", called: "2026-12-01", meeting: true, meetingDate: "2026-12-05" })]).slow, ["1 meeting fix hain (3+ din purani) par Field Visits mein entry nahi (Charu 1)"]);
+  eq("slow: meeting 1 day old without entry is fine", run([...clean, F({ date: "2026-12-01", called: "2026-12-01", meeting: true, meetingDate: "2026-12-16" })]).slow, []);
+  eq("slow: Field Visit with empty Result (consultant)", run([...clean, good("2026-12-02", { visit: false, noResult: "2026-12-10", consultant: "Rakesh" })]).slow, ["1 Field Visit ka Result khaali hai (Rakesh 1)"]);
+  eq("slow: today's visit without result is fine", run([...clean, good("2026-12-02", { visit: false, noResult: T0, consultant: "Rakesh" })]).slow, []);
+
+  // Facts from the real sheet shapes: telecaller names, meeting date, Field Visits.
+  const fv3 = [fvHead, ["06/12/2026", "Tushar", "META-046", "Mahesh", "9782570095", "Jaipur", "Domestic", "Telecalling", "Order", "5", "Rs 290,000", "Rs 20,000"], ["10/12/2026", "Rakesh", "", "Hari", "9928615915", "", "", "", "", "", "", ""]];
+  const call3 = [head, row({ "Call Date": "05/12/2026", Mobile: "9782570095", "Call Outcome": "Connected", "Lead Status": "Meeting fixed", "Visit / Meeting Date": "06/12/2026" }), row({ "Call Date": "06/12/2026", Mobile: "9928615915", "Call Outcome": "Connected", "Lead Status": "Meeting fixed" })];
+  const fa = adsReport({ leadTabs: [webSheet, tcWeb], leadOwners: ["", "Priyanshi"], calling: [calling, call3], callingNames: ["Bhoomika", "Charu"], fieldVisits: fv3, spend }, today).facts!;
+  const mahesh = fa.find((x) => x.order)!, hari = fa.find((x) => x.source === "Website")!, pravindar = fa.find((x) => x.date === "2026-12-06")!;
+  eq("facts: first caller's name, meeting date, order + kW", [mahesh.by, mahesh.meetingDate, mahesh.fvEntry, mahesh.kw, mahesh.consultant], ["Charu", "2026-12-06", true, 5, "Tushar"]);
+  eq("facts: Field Visit row without Result", [hari.by, hari.fvEntry, hari.visit, hari.noResult, hari.consultant, hari.meetingDate], ["Charu", true, false, "2026-12-10", "Rakesh", "2026-12-06"]);
+  eq("facts: uncalled lead keeps its tab owner", [pravindar.by, pravindar.called], ["Priyanshi", null]);
+}
 
 // Sheet cache: unchanged sheet (same modifiedTime, same day) is not read again.
 (async () => {

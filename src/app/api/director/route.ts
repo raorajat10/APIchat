@@ -1,18 +1,49 @@
 import { q } from "@/db";
 import { ApiError, route } from "@/lib/api";
-import { canSeeDirector, getDirectorConfig, getDirectorReport, sheetId, Targets } from "@/lib/director";
+import { ISO_DAY, adRanges, weeklyAds } from "@/lib/ads";
+import { canSeeDirector, DirectorReport, getDirectorConfig, getDirectorReport, sheetId, Targets, todayIst } from "@/lib/director";
 import { logEvent } from "@/lib/messaging";
 import { setSetting } from "@/lib/settings";
 
 // Director dashboard. Admin always; a manager only if allowed (settings "director").
+// ?from=YYYY-MM-DD&to=YYYY-MM-DD adds the week-wise ads box (admin only);
+// &part=weekly returns only that box (the page reloads it when the range changes).
 export const GET = route(async ({ user, url }) => {
   if (!(await canSeeDirector(user))) throw new ApiError(403, "Aapko iski permission nahi hai.");
-  const report = await getDirectorReport(url.searchParams.get("fresh") === "1");
-  if (user.role !== "admin") return { report };
+  const sp = url.searchParams;
+  let report = await getDirectorReport(sp.get("fresh") === "1");
+  const admin = user.role === "admin";
+  const wantWeekly = admin && (sp.has("from") || sp.has("to") || sp.get("part") === "weekly");
+  if (wantWeekly && report.ads && !report.ads.facts) report = await getDirectorReport(true); // cache from before the weekly box
+  const weekly = wantWeekly && report.ads ? weeklyFor(report, sp.get("from"), sp.get("to")) : null;
+  if (sp.get("part") === "weekly") return { weekly };
+  if (!admin) return { report: slim(report) };
   const config = await getDirectorConfig();
   const managers = await q("SELECT id, name, email FROM users WHERE role = 'manager' AND active ORDER BY name");
-  return { report, config, managers };
+  return { report: slim(report), config, managers, weekly };
 }, "agent", { manager: true });
+
+// The per-lead facts stay on the server.
+function slim(r: DirectorReport): DirectorReport {
+  if (!r.ads) return r;
+  const { facts: _f, spendFacts: _s, ...ads } = r.ads;
+  void _f;
+  void _s;
+  return { ...r, ads };
+}
+
+const MAX_DAYS = 400;
+function weeklyFor(r: DirectorReport, from: string | null, to: string | null) {
+  const today = r.today || todayIst();
+  const d = adRanges(today).default;
+  let f = from && ISO_DAY.test(from) ? from : d.from;
+  let t = to && ISO_DAY.test(to) ? to : d.to;
+  if (t > today) t = today;
+  if (f > t) [f, t] = [t, f];
+  const min = new Date(Date.parse(t + "T00:00:00Z") - MAX_DAYS * 86400000).toISOString().slice(0, 10);
+  if (f < min) f = min;
+  return weeklyAds(r.ads?.facts ?? [], r.ads?.spendFacts ?? [], f, t, today);
+}
 
 // Admin: which sheets to read, telecaller targets, who may see the page.
 export const PUT = route(async ({ body, user }) => {

@@ -461,7 +461,7 @@ async function build(): Promise<DirectorReport> {
   const canRead = sheetReaderConfigured();
   if (!canRead) setup.push("Google service account set nahi hai (Vercel: GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY)");
 
-  const callingTabs: string[][][] = [], adLeadTabs: string[][][] = [];
+  const callingTabs: string[][][] = [], adLeadTabs: string[][][] = [], tabNames: string[] = [];
   const presales = await Promise.all(
     cfg.telecallers.map(async (tc): Promise<TelecallerReport> => {
       const res = canRead ? await readTabsCached(tc.id, ["Meri Calling", "Website Leads"], cache) : { ok: false as const, error: "service account nahi" };
@@ -471,6 +471,7 @@ async function build(): Promise<DirectorReport> {
       }
       callingTabs.push(res.tabs["Meri Calling"]);
       adLeadTabs.push(res.tabs["Website Leads"]);
+      tabNames.push(tc.name); // same order as callingTabs / adLeadTabs
       return telecallerReport(tc.name, tc.target, res.tabs["Meri Calling"], today);
     }),
   );
@@ -498,7 +499,7 @@ async function build(): Promise<DirectorReport> {
     const res = await readTabsCached(cfg.adsSheet, ["Website Leads", "Ad Spend"], cache);
     if (res.ok) {
       const spend = res.tabs["Ad Spend"];
-      ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], calling: callingTabs, fieldVisits, spend: spend.length ? spend : null }, today);
+      ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], leadOwners: ["", ...tabNames], calling: callingTabs, callingNames: tabNames, fieldVisits, spend: spend.length ? spend : null }, today);
     } else setup.push(shareHint("Website Leads (ads) sheet", res.error));
   }
 

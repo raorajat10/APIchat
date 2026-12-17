@@ -3,6 +3,7 @@ import { ReactNode, useState } from "react";
 import { FlowLine, LineChart } from "@/components/LineChart";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 import type { DirectorConfig, DirectorReport, TelecallerReport } from "@/lib/director";
+import { WeeklyAds } from "./WeeklyAds";
 
 type Data = { report: DirectorReport; config?: DirectorConfig; managers?: { id: number; name: string; email: string }[] };
 
@@ -38,13 +39,13 @@ export default function Director() {
       }
     >
       {error && !r ? <Card className="p-4 text-sm text-accent">{error}</Card> : null}
-      {!r ? <div className="text-sm text-mute">Sheets se data padh rahe hain (10–20 second)...</div> : <Report r={r} />}
+      {!r ? <div className="text-sm text-mute">Sheets se data padh rahe hain (10–20 second)...</div> : <Report r={r} admin={!!data?.config} />}
       {settings && data?.config ? <Settings config={data.config} managers={data.managers ?? []} onClose={() => setSettings(false)} onDone={() => { setSettings(false); setFresh(Date.now()); reload(); }} /> : null}
     </Page>
   );
 }
 
-function Report({ r }: { r: DirectorReport }) {
+function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
   const tc = r.presales.filter((t) => t.ok);
   const sum = (f: (t: TelecallerReport) => number) => tc.reduce((a, t) => a + f(t), 0);
   const s = r.sales;
@@ -204,6 +205,7 @@ function Report({ r }: { r: DirectorReport }) {
 
       <Section title="5. Ads: Meta + Google" note="Ad leads (Website Leads sheet + telecaller sheets) ko mobile number se calling aur Field Visits se milaya. Kharcha 'Ad Spend' tab se.">
         {!r.ads ? <Empty text="Website Leads sheet abhi nahi padhi ja saki (upar 'Dhyan dein' dekhein)." /> : <Ads a={r.ads} />}
+        {r.ads && admin ? <WeeklyAds today={r.today} /> : null}
       </Section>
 
       <Section title="6. Complaints" note="Complaint Desk sheet se.">
