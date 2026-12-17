@@ -17,7 +17,7 @@ import { isDryRun } from "./whatsapp";
 export type Targets = { dials: number; connected: number; qualified: number; meetings: number };
 export type DirectorConfig = {
   telecallers: { name: string; id: string; target: Targets }[];
-  salesSheet: string; // Tushar-TL_SalesSheet (tabs "Field Visits", "Pipeline")
+  salesSheet: string; // Tushar-TL_SalesSheet (tabs "Field Visits", "Pipeline", "Website Leads" = Tushar's ad-lead calling)
   loanSheet: string; // Sarvatra Loan Manager (DB) (tabs "Loans", "Payments")
   complaintSheet: string; // Complaint Desk sheet (tab with a "Status" column); empty = not built yet
   adsSheet: string; // "Sarvatra – Website Leads" (tabs "Website Leads" = Google/website leads, "Ad Spend" = daily spend)
@@ -452,6 +452,7 @@ export async function getDirectorReport(fresh = false): Promise<DirectorReport> 
 }
 
 const shareHint = sheetErrorHint;
+const SALES_TL = "Tushar"; // owner of the Sales sheet's "Website Leads" tab
 
 async function build(): Promise<DirectorReport> {
   const cfg = await getDirectorConfig();
@@ -477,11 +478,12 @@ async function build(): Promise<DirectorReport> {
   );
 
   let sales: DirectorReport["sales"] = null;
-  let fieldVisits: string[][] = [];
+  let fieldVisits: string[][] = [], tusharLeads: string[][] = [];
   if (cfg.salesSheet && canRead) {
-    const res = await readTabsCached(cfg.salesSheet, ["Field Visits", "Pipeline"], cache);
+    const res = await readTabsCached(cfg.salesSheet, ["Field Visits", "Pipeline", "Website Leads"], cache);
     if (res.ok) {
       fieldVisits = res.tabs["Field Visits"];
+      tusharLeads = res.tabs["Website Leads"] ?? [];
       sales = salesReport(fieldVisits, res.tabs["Pipeline"], today);
     }
     else setup.push(shareHint("Tushar ki TL sales sheet", res.error));
@@ -499,7 +501,8 @@ async function build(): Promise<DirectorReport> {
     const res = await readTabsCached(cfg.adsSheet, ["Website Leads", "Ad Spend"], cache);
     if (res.ok) {
       const spend = res.tabs["Ad Spend"];
-      ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], leadOwners: ["", ...tabNames], calling: callingTabs, callingNames: tabNames, fieldVisits, spend: spend.length ? spend : null }, today);
+      ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], leadOwners: ["", ...tabNames], calling: [...callingTabs, tusharLeads], callingNames: [...tabNames, SALES_TL],
+        callingLeadTabs: [{ rows: tusharLeads, owner: SALES_TL }], fieldVisits, spend: spend.length ? spend : null }, today);
     } else setup.push(shareHint("Website Leads (ads) sheet", res.error));
   }
 

@@ -222,6 +222,24 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
   eq("facts: first caller's name, meeting date, order + kW", [mahesh.by, mahesh.meetingDate, mahesh.fvEntry, mahesh.kw, mahesh.consultant], ["Charu", "2026-12-06", true, 5, "Tushar"]);
   eq("facts: Field Visit row without Result", [hari.by, hari.fvEntry, hari.visit, hari.noResult, hari.consultant, hari.meetingDate], ["Charu", true, false, "2026-12-10", "Rakesh", "2026-12-06"]);
   eq("facts: uncalled lead keeps its tab owner", [pravindar.by, pravindar.called], ["Priyanshi", null]);
+  // Tushar's Sales sheet "Website Leads" tab: calling columns, also an ad-lead source.
+  const tuHead = [...head.slice(0, 16), "Remarks", "Follow-up Done", "Aaj ki list (Assigned Date)", "", "", "", "", "", "", "Source · Kiski sheet mein"];
+  const tr = (o: Record<string, string>) => tuHead.map((h) => o[h] ?? "");
+  const tushar = [["Tushar: Ads Leads – Meta ads + Google ad/website (12 Nov se 15 Dec tak, 83 leads, naya upar)"], [], [], [], [], tuHead,
+    tr({ "Call Date": "15/12/2026", "Lead ID": "WEB-025", "Customer Name": "Anmol Srivastava", Mobile: "9111111111", "Call Outcome": "Connected", "Lead Status": "Hot", "Visit / Meeting Date": "18/12/2026", "Aaj ki list (Assigned Date)": "15/12/2026", "Source · Kiski sheet mein": "Google ad · Tushar" }),
+    tr({ "Lead ID": "META-007", "Customer Name": "Suresh", Mobile: "9222222222", Remarks: "[AD Meta ad (A1) 18/11 10:05]", "Source · Kiski sheet mein": "Meta ad (A1) · Tushar" }),
+    tr({ "Call Date": "06/12/2026", "Lead ID": "META-046", "Customer Name": "Mahesh", Mobile: "9782570095", "Call Outcome": "Connected", "Lead Status": "Meeting fixed", "Aaj ki list (Assigned Date)": "05/12/2026", "Source · Kiski sheet mein": "Meta ad (B2) · Charu" }),
+    tr({ "Call Date": "14/12/2026", "Lead ID": "", "Customer Name": "Referral", Mobile: "9333333333", "Call Outcome": "Connected" }),
+  ];
+  const webAnmol = [...webSheet, ["15/12/2026 09:10:00", "WEB-025", "Anmol Srivastava", "9111111111", "", "", "", "", "", "Google ad", "/", "x", "Transferred", "", ""]];
+  const tu = adsReport({ leadTabs: [webAnmol, tcWeb], leadOwners: ["", "Charu"], calling: [tushar], callingNames: ["Tushar"], callingLeadTabs: [{ rows: tushar, owner: "Tushar" }], fieldVisits: [], spend: null }, "2026-12-17");
+  const anmol = tu.facts!.filter((x) => x.date === "2026-12-15");
+  eq("tushar tab: called lead is not 'uncalled', meeting from Visit / Meeting Date, by Tushar", [anmol.length, anmol[0].called, anmol[0].meeting, anmol[0].meetingDate, anmol[0].by, tu.uncalled.some((u) => u.name === "Anmol Srivastava")], [1, "2026-12-15", true, "2026-12-18", "Tushar", false]);
+  const suresh = tu.facts!.find((x) => x.date === "2026-11-18");
+  eq("tushar tab: META id row becomes a lead (date from Remarks stamp, tag A1)", [suresh?.source, suresh?.ad, suresh?.by, suresh?.called], ["Meta", "Meta A1", "Tushar", null]);
+  eq("tushar tab: lead also in another tab counts once (Mahesh, Anmol)", [tu.facts!.filter((x) => x.ad === "Meta B2" && x.date === "2026-12-05" && x.meeting).length, tu.facts!.filter((x) => x.source === "Google" && x.date === "2026-12-15").length], [1, 1]);
+  eq("tushar tab: row without META / WEB id is not an ad lead (8 from the lead tabs + Suresh)", tu.facts!.length, 9);
+  eq("tushar tab: Remarks stamp in the future means last year", adsReport({ leadTabs: [], calling: [], fieldVisits: [], spend: null, callingLeadTabs: [{ rows: [tuHead, tr({ "Lead ID": "META-001", Mobile: "9444444444", Remarks: "[AD Meta ad 28/12 09:00]" })], owner: "Tushar" }] }, "2026-12-17").facts![0].date, "2025-12-28");
 }
 
 // Sheet cache: unchanged sheet (same modifiedTime, same day) is not read again.
