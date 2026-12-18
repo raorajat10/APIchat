@@ -1,5 +1,5 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
-import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, costPer, trend, weekStart, weeklyAds } from "../src/lib/ads";
+import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, arrivalFromRemarks, costPer, kwFromText, leadMobile, orderKw, pipelineKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
 
@@ -138,18 +138,19 @@ const spend = [["Date", "Platform", "Campaign", "Spend (Rs)", "Clicks", "Impress
 const ad = adsReport({ leadTabs: [webSheet, tcWeb], calling: [calling, call2], fieldVisits: fv2, spend }, today);
 const meta = ad.month.find((x) => x.source === "Meta")!, google = ad.month.find((x) => x.source === "Google")!, web = ad.month.find((x) => x.source === "Website")!;
 eq("source names", [adSource("Instagram ad"), adSource("Meta ad (B2)"), adSource("Google ad"), adSource("Website"), adSource("Referral")], ["Meta", "Meta", "Google", "Website", null]);
-eq("meta month: 3 leads (test, duplicate, Nov dropped), 1 junk", [meta.leads, meta.junk, meta.called, meta.connected, meta.meetings, meta.orders, meta.kw], [3, 1, 2, 1, 1, 1, 5]);
-eq("meta spend + costs (Nov spend not counted)", [meta.spend, meta.cpl, meta.costPerMeeting, meta.costPerOrder], [300, 100, 300, 300]);
+// 18 Dec 2026: "17877702555" (11 digits, galat number) is not a mobile any more, so not a lead.
+eq("meta month: 2 leads (test, duplicate, wrong mobile, Nov dropped)", [meta.leads, meta.junk, meta.called, meta.connected, meta.meetings, meta.orders, meta.kw], [2, 0, 2, 1, 1, 1, 5]);
+eq("meta spend + costs (Nov spend not counted)", [meta.spend, meta.cpl, meta.costPerMeeting, meta.costPerOrder], [300, 150, 300, 300]);
 eq("google: 2 leads, 1 called/qualified, cost per lead 200", [google.leads, google.called, google.qualified, google.spend, google.cpl, google.costPerMeeting], [2, 1, 1, 400, 200, null]);
 eq("website: 1 lead, no spend", [web.leads, web.spend, web.cpl], [1, 0, null]);
 eq("speed: meta median days to first call", meta.speedDays, 1);
-eq("ad-wise rows (spend 'Qualified form' has no tag -> own Meta row)", ad.ads.map((x) => [x.ad, x.leads, x.spend]), [["Google ad", 2, 400], ["Meta B2", 2, 0], ["Website /", 1, 0], ["Meta A1", 1, 0], ["Meta", 0, 300]]);
+eq("ad-wise rows (spend 'Qualified form' has no tag -> own Meta row)", ad.ads.map((x) => [x.ad, x.leads, x.spend]), [["Google ad", 2, 400], ["Website /", 1, 0], ["Meta B2", 1, 0], ["Meta A1", 1, 0], ["Meta", 0, 300]]);
 const adT = adsReport({ leadTabs: [tcWeb], calling: [call2], fieldVisits: fv2, spend: [["Date", "Platform", "Campaign / Ad", "Spend (Rs)"], ["05/12/2026", "Meta", "B2 – RT – Reel 14 Feb 709 units", "500"], ["06/12/2026", "Meta", "A3 – Reel PM Surya Ghar subsidy", "168.2"]] }, today);
-eq("ad-wise spend by tag + cost per meeting", adT.ads.map((x) => [x.ad, x.leads, x.spend, x.costPerMeeting]), [["Meta B2", 2, 500, 500], ["Meta A1", 1, 0, null], ["Meta A3", 0, 168, null]]);
+eq("ad-wise spend by tag + cost per meeting", adT.ads.map((x) => [x.ad, x.leads, x.spend, x.costPerMeeting]), [["Meta B2", 1, 500, 500], ["Meta A1", 1, 0, null], ["Meta A3", 0, 168, null]]);
 eq("uncalled (not junk, 14 days): Kuldeep today, Hari 7 days", ad.uncalled.map((u) => [u.name, u.days]), [["Hari", 7], ["Kuldeep", 0]]);
 eq("daily leads today", ad.daily[29], { date: today, Meta: 0, Google: 1, Website: 0 });
 eq("spend daily 5 Dec", ad.spendDaily.find((d) => d.date === "2026-12-05"), { date: "2026-12-05", Meta: 150, Google: 400 });
-eq("total", [ad.total.leads, ad.total.spend, ad.spendTab, ad.spendRows], [6, 700, true, 3]);
+eq("total", [ad.total.leads, ad.total.spend, ad.spendTab, ad.spendRows], [5, 700, true, 3]);
 eq("no spend tab", adsReport({ leadTabs: [webSheet], calling: [], fieldVisits: [], spend: null }, today).spendTab, false);
 const rep2 = { ...rep, ads: ad } as unknown as DirectorReport;
 eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.startsWith("1 ad leads ko 1 din")), true);
@@ -238,8 +239,85 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
   const suresh = tu.facts!.find((x) => x.date === "2026-11-18");
   eq("tushar tab: META id row becomes a lead (date from Remarks stamp, tag A1)", [suresh?.source, suresh?.ad, suresh?.by, suresh?.called], ["Meta", "Meta A1", "Tushar", null]);
   eq("tushar tab: lead also in another tab counts once (Mahesh, Anmol)", [tu.facts!.filter((x) => x.ad === "Meta B2" && x.date === "2026-12-05" && x.meeting).length, tu.facts!.filter((x) => x.source === "Google" && x.date === "2026-12-15").length], [1, 1]);
-  eq("tushar tab: row without META / WEB id is not an ad lead (8 from the lead tabs + Suresh)", tu.facts!.length, 9);
-  eq("tushar tab: Remarks stamp in the future means last year", adsReport({ leadTabs: [], calling: [], fieldVisits: [], spend: null, callingLeadTabs: [{ rows: [tuHead, tr({ "Lead ID": "META-001", Mobile: "9444444444", Remarks: "[AD Meta ad 28/12 09:00]" })], owner: "Tushar" }] }, "2026-12-17").facts![0].date, "2025-12-28");
+  eq("tushar tab: row without META / WEB id is not an ad lead (7 from the lead tabs + Suresh)", tu.facts!.length, 8);
+  // ---------- 18 Dec 2026: lead count, arrival date, kW, "Data ki jaanch" ----------
+  {
+    const D = "2026-12-18";
+    const main = [webSheet[0],
+      ["17/12/2026 10:00:00", "WEB-030", "Shekhar", "8769855526", "", "", "", "", "", "Google ad", "/", "x", "Transferred", "Priyanshi", ""], // in Tushar's tab too
+      ["18/12/2026 09:54:04", "WEB-031", "Abhay", "8572821821", "", "", "", "", "", "Website", "/", "", "Transferred", "Priyanshi", ""], // only here
+      ["14/12/2026 13:20:53", "WEB-024", "Rajat", "8619495060", "", "", "", "", "", "Google ad", "/", "", "Duplicate", "", "Same mobile already in this sheet"],
+      ["22/11/2026 2:36 am", "", "Rahul", "9216997985", "", "", "", "", "", "Instagram ad", "/", "", "Duplicate", "Priyanshi (META-011)", ""], // tells when META-011 arrived
+      ["", "WEB-032", "No mobile", "", "", "", "", "", "", "Website", "/", "", "", "", ""],
+      ["", "WEB-033", "No date", "9876543210", "", "", "", "", "", "Website", "/", "", "", "", ""],
+    ];
+    const tcTab = [tcWeb[0],
+      ["16/12/2026 07:08", "Ramvilas", "9001195525", "Home", "", "", "(fb)", "Meta ad (A1)", "", "", "Dialer mein: META-066"], // also in Tushar's tab
+      ["17/12/2026 18:05", "Deepak Panwar", "9592172936", "Home", "", "", "(fb)", "Meta ad (A5)", "", "", "Dialer mein: META-043"], // ID already used for RamJeevan
+      ["17/12/2026 20:06", "vijendra", "19024183256", "Home", "", "", "", "Meta ad", "", "", "Galat number – dialer mein nahi"],
+      ["17/12/2026 16:30", "TEST Claude - ignore", "9999900001", "Home", "", "", "", "Meta ad (A1)", "", "", "TEST"],
+    ];
+    const tt = [tuHead,
+      tr({ "Lead ID": "META-066", "Customer Name": "Ramvilas Meena", Mobile: "9001195525", Remarks: "[AD Meta ad 16/12 07:08] Bill ₹3000", "Aaj ki list (Assigned Date)": "17/12/2026", "Source · Kiski sheet mein": "Meta ad · Tushar (direct)" }),
+      tr({ "Lead ID": "META-043", "Customer Name": "RamJeevan Choudhary", Mobile: "9887926299", Remarks: "[AD Meta ad 04/12 21:26]", "Aaj ki list (Assigned Date)": "04/12/2026", "Source · Kiski sheet mein": "Meta ad · Bhoomika ki sheet" }),
+      tr({ "Lead ID": "META-028", "Customer Name": "Pooja", Mobile: "9111100028", Remarks: "Meta form 28 Nov 9:55 AM (Reel 14 Feb – Qualified form)", "Aaj ki list (Assigned Date)": "30/11/2026", "Source · Kiski sheet mein": "Meta ad · Priyanshi ki sheet" }),
+      tr({ "Lead ID": "META-012", "Customer Name": "Ravi", Mobile: "9111100012", Remarks: "Meta ad lead 21/11 (Facebook) – aaj hi call karo", "Aaj ki list (Assigned Date)": "23/11/2026" }),
+      tr({ "Lead ID": "META-020", "Customer Name": "Sunil", Mobile: "9111100020", Remarks: "call not attempt | 26/11: NI: Doosra reason", "Aaj ki list (Assigned Date)": "23/11/2026" }),
+      tr({ "Lead ID": "META-011", "Customer Name": "Rahul Singh", Mobile: "9216997985", Remarks: "call cut", "Aaj ki list (Assigned Date)": "23/11/2026" }),
+      tr({ "Lead ID": "WEB-006", "Customer Name": "Gopal", Mobile: "9111100006", Remarks: "[AD Google ad 28/11/2026] Website form", "Aaj ki list (Assigned Date)": "29/11/2026", "Source · Kiski sheet mein": "Website/Google ad · Tushar ki sheet" }),
+      tr({ "Lead ID": "WEB-030", "Customer Name": "Shekhar", Mobile: "+91 87698 55526", "Aaj ki list (Assigned Date)": "18/12/2026", "Source · Kiski sheet mein": "Google ad · Priyanshi ki sheet" }),
+      tr({ "Lead ID": "WEB-029", "Customer Name": "Divakar Dixit", Mobile: "8890991771", Remarks: "[AD Google ad 18/12 10:37]" }), // mobile typo, same Lead ID + name as below
+      tr({ "Lead ID": "META-099", "Customer Name": "Test lead", Mobile: "9111100099" }),
+    ];
+    const main2 = [...main, ["18/12/2026 10:37:49", "WEB-029", "Divakar Dixit", "8890991770", "", "", "", "", "", "Google ad", "/", "", "Transferred", "", ""]];
+    const fvK = [fvHead.concat(["Follow-up", "Done", "Remarks"]),
+      ["08/12/2026", "", "WEB-018", "Himanshu", "9111100006", "", "", "Telecalling", "Order", "", "", "Rs 11,000", "5 kw order", "", "", ""],
+      ["10/12/2026", "", "WEB-019", "Gaurav", "9111100028", "", "", "Telecalling", "Order", "", "", "Rs 3,000", "3.69 kw order", "", "", ""],
+      ["11/12/2026", "Tushar", "", "Pipe", "9111100012", "", "", "Telecalling", "Order", "", "", "", "", "", "", ""],
+      ["12/12/2026", "Tushar", "", "Nothing", "9111100020", "", "", "Telecalling", "Order", "", "", "", "", "", "", ""],
+      ["13/12/2026", "Tushar", "", "Column", "9216997985", "", "", "Telecalling", "Order", "4", "", "", "6 kw likha par column 4", "", "", ""],
+      ["15/12/2026", "Rakesh", "", "Open", "9001195525", "", "", "Telecalling", "", "", "", "", "", "", "", ""],
+      [D, "Rakesh", "", "Today", "9887926299", "", "", "Telecalling", "", "", "", "", "", "", "", ""],
+    ];
+    const plK = [["Pipeline"], ["Open deals", "1"], [], [], ["Next Follow-up", "Done By", "Customer", "Mobile", "Area", "Type", "kW", "Quote (Rs)"], ["20/12/2026", "Tushar", "Pipe", "9111100012", "", "", "7", "Rs 1"]];
+    const spK = [["Date", "Platform", "Campaign / Ad", "Spend (Rs)"], ["11/12/2026", "Meta", "A1", "100"], ["12/12/2026", "Meta", "A1", "100"], ["13/12/2026", "Meta", "A1", "100"], ["14/12/2026", "Meta", "A1", "100"], ["15/12/2026", "Meta", "A1", "100"], ["16/12/2026", "Meta", "A1", "100"], ["17/12/2026", "Meta", "A1", "100"],
+      ["12/12/2026", "Google", "G", "200"], ["14/12/2026", "Google", "G", "200"], ["15/12/2026", "Google", "G", "200"]];
+    const rk = adsReport({ leadTabs: [main2, tcTab], leadOwners: ["", "Priyanshi"], calling: [tt], callingNames: ["Tushar"], callingLeadTabs: [{ rows: tt, owner: "Tushar" }], fieldVisits: fvK, pipeline: plK, spend: spK }, D);
+    const fk = rk.facts!, ck = rk.check;
+    // 1. Lead count
+    eq("dedupe: one lead per person across main / telecaller / Tushar tabs", fk.length, 11);
+    eq("dedupe: same mobile in 3 tabs (Ramvilas) and +91 form (Shekhar) counted once", [fk.filter((x) => x.date === "2026-12-16").length, fk.filter((x) => x.date === "2026-12-17" && x.source === "Google").length], [1, 1]);
+    eq("dedupe: same Lead ID + same name, mobile typo = one lead (Divakar)", fk.filter((x) => x.date === "2026-12-18" && x.source === "Google").length, 1);
+    eq("dedupe: same Lead ID, different person = two leads + clash shown", [ck.leads.idClash, fk.some((x) => x.date === "2026-12-17" && x.ad === "Meta A5")], [["META-043: Deepak Panwar (Priyanshi ki Website Leads) / RamJeevan Choudhary (Tushar ki tab)"], true]);
+    eq("skipped rows by reason (test 2, duplicate 2, wrong / no mobile 2, no date 1)", ck.skipped, { test: 2, duplicate: 2, noMobile: 2, noDate: 1 });
+    eq("check: dashboard N vs Tushar rows M, leads missing from Tushar's tab named", [ck.leads.total, ck.leads.tushar, ck.leads.tusharCounted, ck.leads.notInTushar], [11, 10, 9, [{ tab: "main Website Leads sheet", names: ["Abhay"] }, { tab: "Priyanshi ki Website Leads", names: ["Deepak Panwar"] }]]);
+    eq("check: rows merged with another tab's row (Ramvilas, Shekhar, Divakar)", ck.leads.merged, 3);
+    // 2. Arrival date, not Assigned Date
+    const dateOf = (kwOrName: (x: AdLeadFact) => boolean) => fk.filter(kwOrName).map((x) => x.date);
+    eq("date: '[AD ... dd/mm]' beats Assigned (Ramvilas 16/12, assigned 17/12)", dateOf((x) => x.ad === "Meta A1").includes("2026-12-16"), true);
+    eq("date: 'Meta form 28 Nov 9:55 AM' (assigned 30/11)", fk.some((x) => x.date === "2026-11-28" && x.source === "Meta"), true);
+    eq("date: 'Meta ad lead 21/11' (assigned 23/11)", fk.some((x) => x.date === "2026-11-21"), true);
+    eq("date: '[AD Google ad 28/11/2026]' with year (assigned 29/11)", fk.some((x) => x.date === "2026-11-28" && x.source === "Google"), true);
+    eq("date: call note '26/11: NI' is not an arrival -> Assigned 23/11", fk.some((x) => x.date === "2026-11-23"), true);
+    eq("date: a Duplicate row's Received (22/11) gives the arrival of META-011", fk.some((x) => x.date === "2026-11-22"), true);
+    eq("date: Received in another sheet beats Tushar's Assigned (Shekhar 17/12, assigned 18/12)", fk.some((x) => x.date === "2026-12-18" && x.ad === "Google ad" && x.order), false);
+    eq("check: leads whose only date is the Assigned Date", ck.leads.assignedDate, 1);
+    eq("arrivalFromRemarks", [arrivalFromRemarks("[AD Meta ad 28/12 09:00]", "2026-12-17"), arrivalFromRemarks("Meta form 30 Nov 10:36 PM", D), arrivalFromRemarks("03/12: 3-4 k bill", D)], ["2025-12-28", "2026-11-30", null]);
+    eq("leadMobile: +91 / 0 / 12 digits ok, 11 digits wrong", [leadMobile("+91 87698 55526"), leadMobile("09876543210"), leadMobile("17877702555"), leadMobile("12345"), leadMobile("5123456789")], ["8769855526", "9876543210", "", "", ""]);
+    // 3. kW
+    eq("kW: empty column -> '5 kw order' in Next Step, '3.69 kw', Pipeline 7, column 4 wins, nothing = 0", fk.filter((x) => x.order).map((x) => x.kw).sort((a, b) => a - b), [0, 3.69, 4, 5, 7]);
+    eq("kW helpers", [kwFromText("3.69 kw order"), kwFromText("10KW lagna hai"), kwFromText("kw nahi"), orderKw("", "9111100012", ["5 kw"], pipelineKw(plK)), orderKw("6", "", ["5 kw"])], [3.69, 10, 0, 7, 6]);
+    eq("check: orders without kW named", ck.field.ordersNoKw, ["Nothing (12/12)"]);
+    eq("check: past visits without Result (today's not counted)", [ck.field.noResult, ck.field.noResultNames], [1, ["Open (15/12)"]]);
+    const sk = salesReport(fvK, plK, D);
+    eq("sales tile kW uses the same rule (Dec orders: 5 + 3.69 + 7 + 0 + 4)", Math.round(sk.people.reduce((a, p) => a + p.kw, 0) * 100) / 100, 19.69);
+    // 4. Spend days
+    eq("check: spend last day + missing days up to yesterday (Google 13, 16, 17 Dec)", ck.spend, [{ source: "Meta", first: "2026-12-11", last: "2026-12-17", missing: [] }, { source: "Google", first: "2026-12-12", last: "2026-12-15", missing: ["2026-12-13", "2026-12-16", "2026-12-17"] }]);
+    eq("check: no spend tab = null", adsReport({ leadTabs: [], calling: [], fieldVisits: [], spend: null }, D).check.spend, null);
+    eq("check: no Tushar tab = null (not 0)", adsReport({ leadTabs: [main], calling: [], fieldVisits: [], spend: null }, D).check.leads.tushar, null);
+  }
+
+  eq("tushar tab: Remarks stamp in the future means last year",adsReport({ leadTabs: [], calling: [], fieldVisits: [], spend: null, callingLeadTabs: [{ rows: [tuHead, tr({ "Lead ID": "META-001", Mobile: "9444444444", Remarks: "[AD Meta ad 28/12 09:00]" })], owner: "Tushar" }] }, "2026-12-17").facts![0].date, "2025-12-28");
 }
 
 // Sheet cache: unchanged sheet (same modifiedTime, same day) is not read again.
@@ -250,6 +328,7 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
   const r1 = await readTabsCached("sheetX", ["A"], st, deps);
   const r2 = await readTabsCached("sheetX", ["A"], st, deps);
   eq("cache: second read comes from cache", [reads, st.fromCache, r1.ok && r2.ok && r2.tabs.A[0][1]], [1, 1, "1"]);
+  eq("cache: tells when the sheet was really read (for 'Data ki jaanch')", [r1.cached, r2.cached, !!r1.at && r1.at === r2.at], [false, true, true]);
   mod = "2026-12-12T09:05:00Z";
   const r3 = await readTabsCached("sheetX", ["A"], st, deps);
   eq("cache: changed sheet is read again", [reads, r3.ok && r3.tabs.A[0][1]], [2, "2"]);

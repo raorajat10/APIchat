@@ -23,10 +23,30 @@ export type AdsReport = {
   daily: { date: string; Meta: number; Google: number; Website: number }[]; // leads, last 30 days
   spendDaily: { date: string; Meta: number; Google: number }[]; // last 30 days
   uncalled: { date: string; name: string; source: AdSource; ad: string; days: number }[];
+  check: AdsCheck; // "Data ki jaanch" strip (owner's request 18 Dec 2026)
   // Raw per-lead and per-spend-row facts for the week-wise box (weeklyAds). Kept in
   // the server cache only; the API strips them before sending the report.
   facts?: AdLeadFact[];
   spendFacts?: SpendFact[];
+};
+
+// Rows of the lead tabs that were not counted as a lead, by reason.
+export type SkipCounts = { test: number; duplicate: number; noMobile: number; noDate: number };
+// What the "Data ki jaanch" strip shows, so a counting mistake is visible on the page.
+export type AdsCheck = {
+  leads: {
+    total: number; // unique ad leads, all dates
+    tushar: number | null; // data rows (with a mobile) in Tushar's "Website Leads" tab; null = tab not read
+    tusharCounted: number; // of those, counted as leads (the rest are in `skipped`)
+    notInTushar: { tab: string; names: string[] }[]; // leads found only in other tabs
+    merged: number; // rows that were the same lead as a row in another tab (counted once)
+    idClash: string[]; // same Lead ID, different person ("META-046: Mahesh (Bhoomika) / Bhanwar (Priyanshi)")
+    assignedDate: number; // leads whose only date is the Assigned Date (arrival unknown)
+  };
+  skipped: SkipCounts;
+  spend: { source: "Meta" | "Google"; first: string; last: string; missing: string[] }[] | null; // null = no "Ad Spend" tab
+  spendUpto: string; // spend should be filled up to this day (yesterday)
+  field: { noResult: number; noResultNames: string[]; ordersNoKw: string[] };
 };
 
 // One ad lead with everything that later happened to it (cohort facts).
@@ -40,6 +60,56 @@ export type AdLeadFact = {
 export type SpendFact = { date: string; source: AdSource; ad: string; spend: number };
 
 const m10 = (s: string) => (s ?? "").replace(/\D/g, "").slice(-10);
+// A lead's mobile: a real Indian mobile (10 digits from 6-9, optional 0 / 91 in front), else "".
+// "17877702555" (11 digits, not 0...) is a wrong number, not 7877702555.
+export function leadMobile(s: string): string {
+  let d = (s ?? "").replace(/\D/g, "");
+  if (d.length === 12 && d.startsWith("91")) d = d.slice(2);
+  else if (d.length === 11 && d.startsWith("0")) d = d.slice(1);
+  return /^[6-9]\d{9}$/.test(d) ? d : "";
+}
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+// Day + month without a year: the year that does not put it in the future.
+function dayMonth(d: number, mo: number, today: string, year?: number): string | null {
+  if (!(d >= 1 && d <= 31 && mo >= 1 && mo <= 12)) return null;
+  const md = String(mo).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+  let y = year ?? Number(today.slice(0, 4));
+  if (!year && y + "-" + md > today) y--;
+  return y + "-" + md;
+}
+// The day a lead ARRIVED, from the notes in Remarks: "[AD Meta ad 03/12 12:33]",
+// "[AD Google ad 28/11/2026]", "Meta ad lead 21/11 (Facebook)", "Meta form 28 Nov 9:55 AM".
+// Call notes like "26/11: Not interested" are not an arrival date and are ignored.
+export function arrivalFromRemarks(remarks: string, today: string): string | null {
+  const t = remarks ?? "";
+  let m = t.match(/\[AD[^\]]*?(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?/i) ?? t.match(/\b(?:meta|google|website)\s+(?:ad\s+)?(?:lead|form)\s+(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?/i);
+  if (m) return dayMonth(Number(m[1]), Number(m[2]), today, m[3] ? Number(m[3]) : undefined);
+  m = t.match(/\b(?:meta|google|website)\s+(?:ad\s+)?(?:lead|form)\s+(\d{1,2})\s+([a-z]{3})[a-z]*\b(?:\s+(\d{4}))?/i);
+  if (m && MONTHS.includes(m[2].toLowerCase())) return dayMonth(Number(m[1]), MONTHS.indexOf(m[2].toLowerCase()) + 1, today, m[3] ? Number(m[3]) : undefined);
+  return null;
+}
+// kW written in words: "5 kw order", "3.69 KW", "10KW lagna hai" → 5 / 3.69 / 10.
+export function kwFromText(s: string): number {
+  const m = (s ?? "").match(/(\d+(?:\.\d+)?)\s*k\.?\s*w\b/i);
+  return m ? Number(m[1]) : 0;
+}
+// kW per mobile from Tushar's "Pipeline" tab (column "kW").
+export function pipelineKw(pl: string[][]): Map<string, number> {
+  const map = new Map<string, number>();
+  const t = table(pl, /^customer$/i);
+  if (!t) return map;
+  const c = { mobile: t.col(/^mobile/i), kw: t.col(/^kw\b|system size/i) };
+  for (const r of t.data) {
+    const mob = m10(t.get(r, c.mobile)), kw = num(t.get(r, c.kw));
+    if (mob.length === 10 && kw > 0) map.set(mob, kw);
+  }
+  return map;
+}
+// One order row's kW: the "System Size (kW)" column; empty → the Pipeline tab (same
+// mobile); still nothing → "5 kw" written in Next Step / Result / Remarks. 0 = unknown.
+export function orderKw(sizeCell: string, mobile: string, texts: string[], pipeline?: Map<string, number>): number {
+  return num(sizeCell) || pipeline?.get(m10(mobile)) || texts.map(kwFromText).find((x) => x > 0) || 0;
+}
 const num = (s: string) => {
   const n = Number(String(s ?? "").replace(/rs\.?|₹|,|\s/gi, ""));
   return Number.isFinite(n) ? n : 0;
@@ -70,7 +140,14 @@ function table(rows: string[][], mark: RegExp) {
   return { col: (re: RegExp) => head.findIndex((c) => re.test(c)), data: rows.slice(h + 1), get: (r: string[], i: number) => (i >= 0 ? (r[i] ?? "").trim() : "") };
 }
 
-type Lead = { mobile: string; date: string; name: string; source: AdSource; ad: string; junk: boolean; owner: string };
+// dateKind: how sure the date is. 0 = "Received" time of the form, 1 = arrival note in
+// Remarks, 2 = only the Assigned Date (the day a telecaller got it, maybe days later).
+type Lead = { mobile: string; id: string; date: string; dateKind: 0 | 1 | 2; name: string; source: AdSource; ad: string; junk: boolean; owner: string; tab: string };
+// Collects what the parsers drop. dupDates = "Received" of rows marked Duplicate: not a
+// new lead, but they tell when that number first wrote to us.
+export type LeadParseLog = { skip: SkipCounts; dupDates: Map<string, string> };
+export const newParseLog = (): LeadParseLog => ({ skip: { test: 0, duplicate: 0, noMobile: 0, noDate: 0 }, dupDates: new Map() });
+const LEAD_ID = /\b((?:META|WEB)-\d+)\b/i;
 
 // The ad / campaign key a spend row belongs to, matching parseAdLeads' `ad`:
 // Meta ad names start with the tag the lead form carries ("A1 – Reel ..." -> "Meta A1").
@@ -82,23 +159,34 @@ export function spendKey(source: AdSource, campaign: string): string {
   return source === "Google" ? "Google ad" : "Website";
 }
 
-// Leads from one "Website Leads"-style tab. Test rows and marked duplicates are dropped.
-export function parseAdLeads(rows: string[][], owner = ""): Lead[] {
+// Leads from one "Website Leads"-style tab ("Received" = when the form came in).
+// Dropped (and counted in log.skip): test rows, rows marked Duplicate, no / wrong
+// mobile, no date. A repeated Lead ID is left to mergeLeads (same ID can be two people).
+export function parseAdLeads(rows: string[][], owner = "", log: LeadParseLog = newParseLog(), tab = owner): Lead[] {
   const t = table(rows, /^\s*mobile/i);
   if (!t) return [];
-  const c = { date: t.col(/^received/i), name: t.col(/name/i), mobile: t.col(/^mobile/i), source: t.col(/^source/i), status: t.col(/status/i), msg: t.col(/message|remark/i), page: t.col(/^page/i), to: t.col(/transferred to|assigned to|telecaller/i) };
+  const c = { date: t.col(/^received/i), id: t.col(/lead id/i), name: t.col(/name/i), mobile: t.col(/^mobile/i), source: t.col(/^source/i), status: t.col(/status/i), msg: t.col(/message|remark/i), page: t.col(/^page/i), to: t.col(/transferred to|assigned to|telecaller/i) };
   const out: Lead[] = [];
   for (const r of t.data) {
-    const mobile = m10(t.get(r, c.mobile));
+    if (!r.some((x) => (x ?? "").trim())) continue; // empty row
+    const mobile = leadMobile(t.get(r, c.mobile));
     const date = adDate(t.get(r, c.date));
     const raw = t.get(r, c.source);
     const source = adSource(raw + " " + t.get(r, c.msg));
     const status = t.get(r, c.status) + " " + t.get(r, c.msg);
-    if (mobile.length < 10 || !date || !source || /test/i.test(t.get(r, c.name) + " " + raw + " " + status) || /duplicate/i.test(status)) continue;
+    const id = (t.get(r, c.id).match(LEAD_ID)?.[1] ?? status.match(/dialer mein:\s*((?:META|WEB)-\d+)/i)?.[1] ?? "").toUpperCase();
+    const why: keyof SkipCounts | null = /test/i.test(t.get(r, c.name) + " " + raw + " " + status) ? "test"
+      : /duplicate/i.test(status) ? "duplicate" : !mobile ? "noMobile" : !date ? "noDate" : null;
+    if (why) {
+      log.skip[why]++;
+      if (why === "duplicate" && mobile && date && (!log.dupDates.has(mobile) || date < log.dupDates.get(mobile)!)) log.dupDates.set(mobile, date);
+      continue;
+    }
+    if (!source || !date) continue; // not an ad / website row
     const tag = raw.match(/\(([^)]+)\)/)?.[1];
     const ad = source === "Meta" ? (tag ? "Meta " + tag : "Meta") : source === "Google" ? "Google ad" : "Website " + (t.get(r, c.page) || "/");
     const junk = /galat|wrong|bahar|kamzor|kiraye|fake/i.test(status);
-    out.push({ mobile, date, name: t.get(r, c.name), source, ad, junk, owner: owner || t.get(r, c.to) });
+    out.push({ mobile, id, date, dateKind: 0, name: t.get(r, c.name), source, ad, junk, owner: owner || t.get(r, c.to), tab });
   }
   return out;
 }
@@ -106,33 +194,73 @@ export function parseAdLeads(rows: string[][], owner = ""): Lead[] {
 // Ad leads from a calling-style tab (Tushar's Sales sheet "Website Leads": Call Date | Lead ID |
 // Customer Name | Mobile | ... | Remarks | Aaj ki list (Assigned Date) | Source · Kiski sheet mein).
 // META-nn = Meta; WEB-nn = Google or Website from the Source column / Remarks.
-// Date = Assigned Date, else the "[AD Meta ad 03/12 12:33]" stamp in Remarks.
-export function parseCallingLeads(rows: string[][], owner: string, today: string): Lead[] {
+// Date = the day the lead ARRIVED (note in Remarks, see arrivalFromRemarks); the
+// Assigned Date only when there is no such note. Owner = "· Priyanshi ki sheet" in column Z.
+export function parseCallingLeads(rows: string[][], owner: string, today: string, log: LeadParseLog = newParseLog(), tab = owner): Lead[] {
   const t = table(rows, /^\s*mobile/i);
   if (!t) return [];
   const c = { id: t.col(/lead id/i), name: t.col(/customer name|^name/i), mobile: t.col(/^mobile/i), remarks: t.col(/remark/i), assigned: t.col(/assigned date|aaj ki list/i), src: t.col(/kiski sheet|^source/i), status: t.col(/lead status/i), outcome: t.col(/call outcome/i) };
   const out: Lead[] = [];
   for (const r of t.data) {
-    const mobile = m10(t.get(r, c.mobile));
-    const id = t.get(r, c.id), remarks = t.get(r, c.remarks), src = t.get(r, c.src), name = t.get(r, c.name);
-    if (mobile.length < 10 || /test/i.test(name + " " + src)) continue;
-    const source: AdSource | null = /^META-\d+/i.test(id) ? "Meta" : /^WEB-\d+/i.test(id) ? adSource(src + " " + remarks) ?? "Website" : null;
-    if (!source) continue;
-    let date = adDate(t.get(r, c.assigned));
-    const st = remarks.match(/\[AD[^\]]*?(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?/i);
-    if (!date && st) {
-      let y = Number(st[3] ?? today.slice(0, 4));
-      const md = st[2].padStart(2, "0") + "-" + st[1].padStart(2, "0");
-      if (!st[3] && y + "-" + md > today) y--;
-      date = y + "-" + md;
-    }
-    if (!date) continue;
+    const id = (t.get(r, c.id).match(LEAD_ID)?.[1] ?? "").toUpperCase();
+    if (!id) continue; // not an ad lead (referral, old data ...)
+    const rawMobile = t.get(r, c.mobile), remarks = t.get(r, c.remarks), src = t.get(r, c.src), name = t.get(r, c.name);
+    const mobile = leadMobile(rawMobile);
+    const source: AdSource = id.startsWith("META") ? "Meta" : adSource(src + " " + remarks) ?? "Website";
+    const arrived = arrivalFromRemarks(remarks, today);
+    const date = arrived ?? adDate(t.get(r, c.assigned));
+    if (/test/i.test(name + " " + src)) { log.skip.test++; continue; }
+    if (/duplicate/i.test(t.get(r, c.status))) { log.skip.duplicate++; continue; }
+    if (!mobile) { log.skip.noMobile++; continue; }
+    if (!date) { log.skip.noDate++; continue; }
     const tag = (src + " " + remarks).match(/\(([A-Z]\d{1,2})\)/)?.[1];
     const ad = source === "Meta" ? (tag ? "Meta " + tag : "Meta") : source === "Google" ? "Google ad" : "Website /";
     const junk = /galat|wrong|bahar|kamzor|kiraye|fake/i.test(t.get(r, c.status) + " " + t.get(r, c.outcome) + " " + remarks);
-    out.push({ mobile, date, name, source, ad, junk, owner });
+    const who = src.match(/·\s*([^·]+?)\s+ki sheet/i)?.[1]?.trim() || owner;
+    out.push({ mobile, id, date, dateKind: arrived ? 1 : 2, name, source, ad, junk, owner: who, tab });
   }
   return out;
+}
+
+// All ad leads, one per person. Same person = same mobile, or the same Lead ID with the
+// same first name (a typo in the mobile). The same Lead ID on a DIFFERENT person is a
+// clash (two sheets numbered leads on their own) and both stay. Kept per lead: the best
+// date (Received > Remarks note > Assigned; earliest of equals) with its source / ad,
+// junk if any row says so, the first owner found.
+const firstName = (s: string) => (s ?? "").toLowerCase().normalize("NFKC").match(/[\p{L}]+/u)?.[0] ?? "";
+export function mergeLeads(all: Lead[], dupDates: Map<string, string> = new Map()) {
+  const leads: (Lead & { tabs: Set<string> })[] = [];
+  const byMobile = new Map<string, Lead & { tabs: Set<string> }>(), byId = new Map<string, Lead & { tabs: Set<string> }>();
+  const clash: string[] = [];
+  let merged = 0;
+  for (const l of all) {
+    let hit = byMobile.get(l.mobile);
+    const other = l.id ? byId.get(l.id) : undefined;
+    if (!hit && other && other.mobile !== l.mobile) {
+      if (firstName(other.name) && firstName(other.name) === firstName(l.name)) hit = other;
+      else clash.push(`${l.id}: ${other.name || "?"} (${other.tab}) / ${l.name || "?"} (${l.tab})`);
+    }
+    if (!hit) {
+      const n = { ...l, tabs: new Set([l.tab]) };
+      leads.push(n);
+      byMobile.set(l.mobile, n);
+      if (l.id && !byId.has(l.id)) byId.set(l.id, n);
+      continue;
+    }
+    merged++;
+    hit.tabs.add(l.tab);
+    byMobile.set(l.mobile, hit);
+    if (l.dateKind < hit.dateKind || (l.dateKind === hit.dateKind && l.date < hit.date)) Object.assign(hit, { date: l.date, dateKind: l.dateKind, source: l.source, ad: l.ad, name: hit.name || l.name });
+    hit.junk ||= l.junk;
+    hit.owner ||= l.owner;
+    hit.id ||= l.id;
+  }
+  // A "Duplicate" row's Received time is a real arrival of that number.
+  for (const l of leads) {
+    const d = dupDates.get(l.mobile);
+    if (d && (l.dateKind > 0 || d < l.date)) Object.assign(l, { date: d, dateKind: 0 });
+  }
+  return { leads, merged, clash };
 }
 
 type Calling = { called: string | null; connected: boolean; qualified: boolean; meeting: boolean; wrong: boolean; meetingDate: string | null; by: string };
@@ -171,11 +299,21 @@ export function callingByMobile(sheets: string[][][], names: string[] = []): Map
 
 // entry = the number has any Field Visits row; noResult = earliest visit date whose Result is still empty.
 type Field = { visit: boolean; order: boolean; kw: number; entry: boolean; by: string; noResult: string | null };
-export function visitsByMobile(fv: string[][]): Map<string, Field> {
-  const map = new Map<string, Field>();
+// Columns of "Field Visits" by header name (header row = the one starting "Visit Date").
+function fieldTable(fv: string[][]) {
   const t = table(fv, /^visit date/i);
+  if (!t) return null;
+  const c = { mobile: t.col(/^mobile/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), next: t.col(/next step/i), remarks: t.col(/^remarks?/i) };
+  const kwOf = (r: string[], pl?: Map<string, number>) => orderKw(t.get(r, c.kw), t.get(r, c.mobile), [t.get(r, c.next), t.get(r, c.res), t.get(r, c.remarks)], pl);
+  return { ...t, c, kwOf };
+}
+
+export function visitsByMobile(fv: string[][], pipeline: string[][] = []): Map<string, Field> {
+  const map = new Map<string, Field>();
+  const t = fieldTable(fv);
   if (!t) return map;
-  const c = { mobile: t.col(/^mobile/i), res: t.col(/^result/i), kw: t.col(/system size|kw/i), date: t.col(/^visit date/i), by: t.col(/done by/i) };
+  const { c } = t;
+  const pl = pipelineKw(pipeline);
   for (const r of t.data) {
     const mob = m10(t.get(r, c.mobile));
     if (mob.length < 10) continue;
@@ -184,11 +322,47 @@ export function visitsByMobile(fv: string[][]): Map<string, Field> {
     const order = /order/i.test(res);
     const date = adDate(t.get(r, c.date));
     map.set(mob, {
-      visit: old.visit || (!!res && !/no.?show|cancel/i.test(res)), order: old.order || order, kw: old.kw + (order ? num(t.get(r, c.kw)) : 0),
+      visit: old.visit || (!!res && !/no.?show|cancel/i.test(res)), order: old.order || order, kw: old.kw + (order ? t.kwOf(r, pl) : 0),
       entry: true, by: t.get(r, c.by) || old.by, noResult: !res && date ? first(old.noResult, date) : old.noResult,
     });
   }
   return map;
+}
+
+// Field Visits health: past visits without a Result, orders whose kW is unknown
+// (column, Pipeline and Next Step / Remarks all empty).
+export function fieldCheck(fv: string[][], pipeline: string[][], today: string): AdsCheck["field"] {
+  const out: AdsCheck["field"] = { noResult: 0, noResultNames: [], ordersNoKw: [] };
+  const t = fieldTable(fv);
+  if (!t) return out;
+  const { c } = t;
+  const pl = pipelineKw(pipeline);
+  for (const r of t.data) {
+    const date = adDate(t.get(r, c.date)), cust = t.get(r, c.cust), res = t.get(r, c.res);
+    if (!date || !cust) continue;
+    const label = `${cust} (${date.slice(8, 10)}/${date.slice(5, 7)})`;
+    if (!res && date < today) {
+      out.noResult++;
+      out.noResultNames.push(label);
+    }
+    if (/order/i.test(res) && !t.kwOf(r, pl)) out.ordersNoKw.push(label);
+  }
+  out.noResultNames = out.noResultNames.slice(-5); // newest few
+  return out;
+}
+
+// Spend rows per platform: last day filled, and days missing up to `upto` (yesterday).
+export function spendCheck(spend: { date: string; source: AdSource }[], upto: string): NonNullable<AdsCheck["spend"]> {
+  const out: NonNullable<AdsCheck["spend"]> = [];
+  for (const source of ["Meta", "Google"] as const) {
+    const days = new Set(spend.filter((s) => s.source === source).map((s) => s.date));
+    if (!days.size) continue;
+    const sorted = [...days].sort();
+    const missing: string[] = [];
+    for (let d = sorted[0]; d <= upto; d = addDays(d, 1)) if (!days.has(d)) missing.push(d);
+    out.push({ source, first: sorted[0], last: sorted[sorted.length - 1], missing });
+  }
+  return out;
 }
 
 export function parseSpend(rows: string[][]): { date: string; source: AdSource; campaign: string; spend: number }[] {
@@ -202,26 +376,48 @@ export function parseSpend(rows: string[][]): { date: string; source: AdSource; 
 
 // leadOwners[i] = telecaller whose "Website Leads" tab leadTabs[i] is ("" = main sheet);
 // callingNames[i] = telecaller whose "Meri Calling" calling[i] is.
-// callingLeadTabs = calling-style tabs that are also an ad-lead source (Tushar's "Website Leads");
-// their leads only count when the number is in no other lead tab (each lead once).
-export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]; fieldVisits: string[][]; spend: string[][] | null; leadOwners?: string[]; callingNames?: string[]; callingLeadTabs?: { rows: string[][]; owner: string }[] }, today: string): AdsReport {
-  // One lead per mobile number: the earliest one wins (first touch).
-  const byMobile = new Map<string, Lead>();
+// callingLeadTabs = calling-style tabs that are also an ad-lead source (Tushar's "Website Leads").
+// Every lead tab is read the same way and mergeLeads() keeps one lead per person.
+// pipeline = Tushar's "Pipeline" tab (kW of an order whose Field Visits kW is empty).
+export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]; fieldVisits: string[][]; spend: string[][] | null; leadOwners?: string[]; callingNames?: string[]; callingLeadTabs?: { rows: string[][]; owner: string }[]; pipeline?: string[][] }, today: string): AdsReport {
+  const log = newParseLog();
+  const all: Lead[] = [];
   input.leadTabs.forEach((tab, ti) => {
-    for (const l of parseAdLeads(tab, input.leadOwners?.[ti] ?? "")) {
-      const old = byMobile.get(l.mobile);
-      if (!old || l.date < old.date) byMobile.set(l.mobile, old ? { ...l, junk: l.junk || old.junk, owner: l.owner || old.owner } : l);
-      else if (!old.owner && l.owner) old.owner = l.owner;
-    }
+    const owner = input.leadOwners?.[ti] ?? "";
+    all.push(...parseAdLeads(tab, owner, log, owner ? `${owner} ki Website Leads` : "main Website Leads sheet"));
   });
-  for (const tab of input.callingLeadTabs ?? []) for (const l of parseCallingLeads(tab.rows, tab.owner, today)) {
-    const old = byMobile.get(l.mobile);
-    if (!old) byMobile.set(l.mobile, l);
-    else if (!old.owner) old.owner = l.owner;
-  }
+  const tusharTab = input.callingLeadTabs?.[0];
+  for (const tab of input.callingLeadTabs ?? []) all.push(...parseCallingLeads(tab.rows, tab.owner, today, log, `${tab.owner} ki tab`));
+  const { leads: unique, merged, clash } = mergeLeads(all, log.dupDates);
+  const byMobile = new Map(unique.map((l) => [l.mobile, l]));
   const calls = callingByMobile(input.calling, input.callingNames);
-  const visits = visitsByMobile(input.fieldVisits);
+  const visits = visitsByMobile(input.fieldVisits, input.pipeline);
   const spend = input.spend ? parseSpend(input.spend) : [];
+
+  // ---------- "Data ki jaanch" ----------
+  let tushar: number | null = null;
+  if (tusharTab) {
+    const t = table(tusharTab.rows, /^\s*mobile/i);
+    tushar = t ? t.data.filter((r) => t.get(r, t.col(/^mobile/i))).length : 0;
+  }
+  const tusharLabel = tusharTab ? `${tusharTab.owner} ki tab` : "";
+  const notIn = new Map<string, string[]>();
+  for (const l of unique) {
+    if (!tusharTab || l.tabs.has(tusharLabel)) continue;
+    const tb = [...l.tabs][0];
+    notIn.set(tb, [...(notIn.get(tb) ?? []), l.name || "…" + l.mobile.slice(-4)]);
+  }
+  const check: AdsCheck = {
+    leads: {
+      total: unique.length, tushar, tusharCounted: unique.filter((l) => l.tabs.has(tusharLabel)).length,
+      notInTushar: [...notIn].map(([tab, names]) => ({ tab, names })), merged, idClash: clash,
+      assignedDate: unique.filter((l) => l.dateKind === 2).length,
+    },
+    skipped: log.skip,
+    spend: input.spend ? spendCheck(spend, addDays(today, -1)) : null,
+    spendUpto: addDays(today, -1),
+    field: fieldCheck(input.fieldVisits, input.pipeline ?? [], today),
+  };
   const month = today.slice(0, 7);
 
   const zero = (): AdFunnel => ({ leads: 0, junk: 0, called: 0, connected: 0, qualified: 0, meetings: 0, visits: 0, orders: 0, kw: 0 });
@@ -297,6 +493,7 @@ export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]
     ok: true,
     spendTab: input.spend !== null,
     spendRows: spend.filter((s) => s.date.slice(0, 7) === month).length,
+    check,
     month: rows,
     total,
     ads: [...byAd.values()]

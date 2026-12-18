@@ -54,6 +54,7 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
   const kw = s?.people.reduce((a, p) => a + p.kw, 0) ?? 0;
   return (
     <div className="mx-auto max-w-7xl space-y-5">
+      <DataCheck r={r} />
       {r.alerts.length ? (
         <Card className="p-4">
           <h2 className="mb-2 text-sm font-semibold">⚠ Dhyan dein ({r.alerts.length})</h2>
@@ -288,6 +289,68 @@ function Ads({ a }: { a: NonNullable<DirectorReport["ads"]> }) {
 }
 
 const cumulative = (v: number[]) => v.reduce<number[]>((a, x) => [...a, (a[a.length - 1] ?? 0) + x], []);
+
+// "Data ki jaanch": a small strip on top so a counting mistake shows itself
+// (owner's request 18 Dec 2026). Red = something does not add up.
+function DataCheck({ r }: { r: DirectorReport }) {
+  const [open, setOpen] = useState(false);
+  const c = r.ads?.check;
+  const now = Date.parse(r.at);
+  const ago = (at: string | null) => (at ? `${Math.max(0, Math.round((now - Date.parse(at)) / 60000))} min pehle` : "pehle");
+  const failed = (r.sheets ?? []).filter((s) => !s.ok);
+  const items: { bad: boolean; text: ReactNode; more?: ReactNode }[] = [];
+  if (c) {
+    const L = c.leads;
+    const diff = L.tushar !== null && L.total !== L.tushar;
+    items.push({
+      bad: diff || L.idClash.length > 0,
+      text: L.tushar === null ? <>Kul ad leads <b>{L.total}</b> (Tushar ki tab nahi padhi gayi)</> : <>Kul ad leads: dashboard <b>{L.total}</b> · Tushar ki tab <b>{L.tushar}</b> rows{diff ? ` · fark ${L.total - L.tushar}` : " ✓"}</>,
+      more: (
+        <>
+          {L.notInTushar.map((x) => <div key={x.tab}>Tushar ki tab mein nahi, sirf {x.tab} mein ({x.names.length}): {x.names.join(", ")}</div>)}
+          {L.tushar !== null && L.tusharCounted < L.tushar ? <div>Tushar ki tab ki {L.tushar - L.tusharCounted} rows lead nahi gini gayi (neeche chhodi gayi rows dekhein)</div> : null}
+          {L.idClash.map((x) => <div key={x} className="text-red-700">Ek Lead ID, do alag log: {x}</div>)}
+          {L.merged ? <div>{L.merged} rows doosri sheet ki row jaisi hi lead thi (ek hi baar gini)</div> : null}
+          {L.assignedDate ? <div>{L.assignedDate} leads ki aane ki tareekh kahin nahi likhi, isliye Assigned Date li gayi</div> : null}
+        </>
+      ),
+    });
+    const sk = c.skipped;
+    const skN = sk.test + sk.duplicate + sk.noMobile + sk.noDate;
+    items.push({ bad: false, text: <>Chhodi gayi rows: <b>{skN}</b>{skN ? ` (test ${sk.test}, duplicate ${sk.duplicate}, bina / galat mobile ${sk.noMobile}, bina tareekh ${sk.noDate})` : ""}</> });
+    if (c.spend) {
+      const miss = c.spend.filter((s) => s.missing.length);
+      items.push({
+        bad: miss.length > 0 || !c.spend.length,
+        text: !c.spend.length ? <>Kharcha: &quot;Ad Spend&quot; tab mein koi row nahi</> : <>Kharcha: {c.spend.map((s) => `${s.source} ${dd(s.last)} tak`).join(" · ")}{miss.length ? ` · gayab din: ${miss.map((s) => `${s.source} ${s.missing.length}`).join(", ")}` : " ✓"}</>,
+        more: miss.length ? miss.map((s) => <div key={s.source}>{s.source} ke din bina kharcha: {s.missing.map((d) => dd(d) + (new Date(d + "T00:00:00Z").getUTCDay() === 0 ? " (Ravivar)" : "")).join(", ")}</div>) : null,
+      });
+    }
+    const f = c.field;
+    items.push({
+      bad: f.ordersNoKw.length > 0 || f.noResult > 0,
+      text: <>Field Visits: <b>{f.noResult}</b> visit bina Result · <b>{f.ordersNoKw.length}</b> order bina kW</>,
+      more: <>{f.noResultNames.length ? <div>Bina Result (naye): {f.noResultNames.join(", ")}</div> : null}{f.ordersNoKw.length ? <div>Order bina kW: {f.ordersNoKw.join(", ")}</div> : null}</>,
+    });
+  }
+  if (r.sheets?.length) items.push({
+    bad: failed.length > 0,
+    text: failed.length ? <>Sheet fail: {failed.map((s) => s.name).join(", ")}</> : <>{r.sheets.length} sheets padhi ✓</>,
+    more: r.sheets.map((s) => <div key={s.name} className={s.ok ? "" : "text-red-700"}>{s.name}: {s.ok ? `${s.cached ? "badli nahi, " : ""}padhi ${ago(s.at)}` : `FAIL – ${s.error ?? ""}`}</div>),
+  });
+  if (!items.length) return null;
+  const bad = items.filter((i) => i.bad).length;
+  return (
+    <Card className={`p-3 text-xs ${bad ? "border-red-200" : ""}`}>
+      <button className="flex w-full flex-wrap items-center gap-x-4 gap-y-1 text-left" onClick={() => setOpen(!open)}>
+        <span className="font-semibold">🔍 Data ki jaanch {bad ? <span className="text-red-700">({bad} gadbad)</span> : <span className="text-emerald-700">✓</span>}</span>
+        {items.map((i, k) => <span key={k} className={i.bad ? "text-red-700" : "text-mute"}>{i.bad ? "● " : ""}{i.text}</span>)}
+        <span className="ml-auto text-brand underline">{open ? "band karein" : "vistaar"}</span>
+      </button>
+      {open ? <div className="mt-2 space-y-1 border-t border-line pt-2 text-mute">{items.map((i, k) => (i.more ? <div key={k}>{i.more}</div> : null))}</div> : null}
+    </Card>
+  );
+}
 
 function ChartBox({ title, children }: { title: string; children: ReactNode }) {
   return (

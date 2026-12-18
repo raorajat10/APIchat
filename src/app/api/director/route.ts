@@ -12,6 +12,7 @@ export const GET = route(async ({ user, url }) => {
   if (!(await canSeeDirector(user))) throw new ApiError(403, "Aapko iski permission nahi hai.");
   const sp = url.searchParams;
   let report = await getDirectorReport(sp.get("fresh") === "1");
+  if (report.ads && !report.ads.check) report = await getDirectorReport(true); // cache from before the "Data ki jaanch" strip
   const admin = user.role === "admin";
   const wantWeekly = admin && (sp.has("from") || sp.has("to") || sp.get("part") === "weekly");
   if (wantWeekly && report.ads && !report.ads.facts) report = await getDirectorReport(true); // cache from before the weekly box

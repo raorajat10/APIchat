@@ -1,5 +1,5 @@
 import { one, q } from "@/db";
-import { AdsReport, adsReport } from "./ads";
+import { AdsReport, adsReport, orderKw, pipelineKw } from "./ads";
 import { istMidnight, metaSpend } from "./billing";
 import { getSetting, setSetting } from "./settings";
 import { sheetDate } from "./sheetLeads";
@@ -99,7 +99,9 @@ export type DirectorReport = {
   complaints: { ok: boolean; error?: string; configured: boolean; open: number; overdue: number; closedMonth: number; total: number; list: { date: string; customer: string; issue: string; owner: string; status: string; age: number }[] };
   alerts: { level: "red" | "amber"; text: string }[];
   cache?: CacheStats; // how many sheets came from the cache vs were read again
+  sheets?: SheetRead[]; // every sheet read for this report: when, and did it fail ("Data ki jaanch")
 };
+export type SheetRead = { name: string; ok: boolean; at: string | null; cached: boolean; error?: string };
 
 // ---------- pre-sales: one telecaller's "Meri Calling" ----------
 export function telecallerReport(name: string, target: Targets, rows: string[][], today: string): TelecallerReport {
@@ -186,12 +188,13 @@ export function salesReport(fv: string[][], pl: string[][], today: string): NonN
     daily.set(d, { date: d, visits: 0, quotes: 0, orders: 0, advance: 0 });
   }
   if (t) {
-    const c = { date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), area: t.col(/^area/i), src: t.col(/lead source/i), res: t.col(/^result/i), kw: t.col(/system size|kw/i), quote: t.col(/quote value/i), adv: t.col(/advance/i) };
+    const c = { date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), area: t.col(/^area/i), src: t.col(/lead source/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), quote: t.col(/quote value/i), adv: t.col(/advance/i), mobile: t.col(/^mobile/i), next: t.col(/next step/i), remarks: t.col(/^remarks?/i) };
+    const plKw = pipelineKw(pl);
     for (const row of t.data) {
       const date = day(t.get(row, c.date));
       const cust = t.get(row, c.cust);
       if (!date || !cust) continue;
-      const v: Visit = { date, by: t.get(row, c.by), customer: cust, area: t.get(row, c.area), source: t.get(row, c.src), result: t.get(row, c.res), kw: num(t.get(row, c.kw)), quote: num(t.get(row, c.quote)) };
+      const v: Visit = { date, by: t.get(row, c.by), customer: cust, area: t.get(row, c.area), source: t.get(row, c.src), result: t.get(row, c.res), kw: orderKw(t.get(row, c.kw), t.get(row, c.mobile), [t.get(row, c.next), t.get(row, c.res), t.get(row, c.remarks)], plKw), quote: num(t.get(row, c.quote)) };
       const noShow = /no.?show|cancel/i.test(v.result);
       const dd = daily.get(date);
       if (dd) {
@@ -407,14 +410,15 @@ export function buildAlerts(r: DirectorReport, hourIst: number): DirectorReport[
 // still the same IST day (formulas like TODAY() change without an edit).
 // Memory first (same server instance), then the settings table (survives cold
 // starts). If Drive does not answer, the sheet is simply read again.
-type SheetCacheEntry = { modified: string; day: string; tabs: Record<string, string[][]> };
+type SheetCacheEntry = { modified: string; day: string; tabs: Record<string, string[][]>; at?: string };
 const gc = globalThis as typeof globalThis & { __sheetCache?: Map<string, SheetCacheEntry> };
 export type CacheStats = { fromCache: number; read: number };
 
 type CacheDeps = { modified: typeof sheetModifiedTime; read: typeof readTabs; today: () => string };
 const realDeps: CacheDeps = { modified: sheetModifiedTime, read: readTabs, today: () => todayIst() };
 
-export async function readTabsCached(id: string, tabs: string[], stats?: CacheStats, deps: CacheDeps = realDeps): Promise<Awaited<ReturnType<typeof readTabs>>> {
+// `at` = when the data was actually read from Google (an older time when it came from the cache).
+export async function readTabsCached(id: string, tabs: string[], stats?: CacheStats, deps: CacheDeps = realDeps): Promise<(Awaited<ReturnType<typeof readTabs>>) & { at?: string | null; cached?: boolean }> {
   const key = "sheetcache:" + id + ":" + tabs.join("|");
   const today = deps.today();
   const modified = await deps.modified(id);
@@ -425,17 +429,18 @@ export async function readTabsCached(id: string, tabs: string[], stats?: CacheSt
     if (hit && hit.modified === modified && hit.day === today) {
       mem.set(key, hit);
       if (stats) stats.fromCache++;
-      return { ok: true, tabs: hit.tabs };
+      return { ok: true, tabs: hit.tabs, at: hit.at ?? null, cached: true };
     }
   }
   const res = await deps.read(id, tabs);
+  const at = new Date().toISOString();
   if (stats) stats.read++;
   if (res.ok && modified) {
-    const entry = { modified, day: today, tabs: res.tabs };
+    const entry = { modified, day: today, tabs: res.tabs, at };
     (gc.__sheetCache ??= new Map()).set(key, entry);
     await setSetting(key, entry).catch(() => undefined);
   }
-  return res;
+  return { ...res, at, cached: false };
 }
 
 // ---------- build + cache ----------
@@ -460,12 +465,18 @@ async function build(): Promise<DirectorReport> {
   const setup: string[] = [];
   const cache: CacheStats = { fromCache: 0, read: 0 };
   const canRead = sheetReaderConfigured();
+  const sheets: SheetRead[] = [];
+  const read = async (name: string, id: string, tabs: string[]) => {
+    const res = await readTabsCached(id, tabs, cache);
+    sheets.push({ name, ok: res.ok, at: res.at ?? null, cached: !!res.cached, ...(res.ok ? {} : { error: res.error }) });
+    return res;
+  };
   if (!canRead) setup.push("Google service account set nahi hai (Vercel: GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY)");
 
   const callingTabs: string[][][] = [], adLeadTabs: string[][][] = [], tabNames: string[] = [];
   const presales = await Promise.all(
     cfg.telecallers.map(async (tc): Promise<TelecallerReport> => {
-      const res = canRead ? await readTabsCached(tc.id, ["Meri Calling", "Website Leads"], cache) : { ok: false as const, error: "service account nahi" };
+      const res = canRead ? await read(`${tc.name} ki calling sheet`, tc.id, ["Meri Calling", "Website Leads"]) : { ok: false as const, error: "service account nahi" };
       if (!res.ok) {
         if (canRead) setup.push(shareHint(`${tc.name} ki calling sheet`, res.error));
         return { ...telecallerReport(tc.name, tc.target, [], today), ok: false, error: res.error };
@@ -478,12 +489,13 @@ async function build(): Promise<DirectorReport> {
   );
 
   let sales: DirectorReport["sales"] = null;
-  let fieldVisits: string[][] = [], tusharLeads: string[][] = [];
+  let fieldVisits: string[][] = [], tusharLeads: string[][] = [], pipeline: string[][] = [];
   if (cfg.salesSheet && canRead) {
-    const res = await readTabsCached(cfg.salesSheet, ["Field Visits", "Pipeline", "Website Leads"], cache);
+    const res = await read("Tushar ki Sales sheet", cfg.salesSheet, ["Field Visits", "Pipeline", "Website Leads"]);
     if (res.ok) {
       fieldVisits = res.tabs["Field Visits"];
       tusharLeads = res.tabs["Website Leads"] ?? [];
+      pipeline = res.tabs["Pipeline"] ?? [];
       sales = salesReport(fieldVisits, res.tabs["Pipeline"], today);
     }
     else setup.push(shareHint("Tushar ki TL sales sheet", res.error));
@@ -491,24 +503,24 @@ async function build(): Promise<DirectorReport> {
 
   let money: DirectorReport["money"] = null;
   if (cfg.loanSheet && canRead) {
-    const res = await readTabsCached(cfg.loanSheet, ["Loans", "Payments"], cache);
+    const res = await read("Loan Manager", cfg.loanSheet, ["Loans", "Payments"]);
     if (res.ok) money = moneyReport(res.tabs["Loans"], res.tabs["Payments"], today);
     else setup.push(shareHint("Loan Manager sheet", res.error));
   }
 
   let ads: AdsReport | null = null;
   if (cfg.adsSheet && canRead) {
-    const res = await readTabsCached(cfg.adsSheet, ["Website Leads", "Ad Spend"], cache);
+    const res = await read("Website Leads (ads) sheet", cfg.adsSheet, ["Website Leads", "Ad Spend"]);
     if (res.ok) {
       const spend = res.tabs["Ad Spend"];
       ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], leadOwners: ["", ...tabNames], calling: [...callingTabs, tusharLeads], callingNames: [...tabNames, SALES_TL],
-        callingLeadTabs: [{ rows: tusharLeads, owner: SALES_TL }], fieldVisits, spend: spend.length ? spend : null }, today);
+        callingLeadTabs: tusharLeads.length ? [{ rows: tusharLeads, owner: SALES_TL }] : [], fieldVisits, pipeline, spend: spend.length ? spend : null }, today);
     } else setup.push(shareHint("Website Leads (ads) sheet", res.error));
   }
 
   let complaints: DirectorReport["complaints"] = { ok: true, configured: false, open: 0, overdue: 0, closedMonth: 0, total: 0, list: [] };
   if (cfg.complaintSheet && canRead) {
-    const res = await readTabsCached(cfg.complaintSheet, ["Complaints", "Sheet1", "Tickets"], cache);
+    const res = await read("Complaint sheet", cfg.complaintSheet, ["Complaints", "Sheet1", "Tickets"]);
     if (res.ok) complaints = complaintReport(Object.values(res.tabs), today);
     else {
       setup.push(shareHint("Complaint sheet", res.error));
@@ -516,7 +528,7 @@ async function build(): Promise<DirectorReport> {
     }
   }
 
-  const report: DirectorReport = { at: new Date().toISOString(), today, setup, presales, sales, money, whatsapp: await whatsappReport(), ads, complaints, alerts: [], cache };
+  const report: DirectorReport = { at: new Date().toISOString(), today, setup, presales, sales, money, whatsapp: await whatsappReport(), ads, complaints, alerts: [], cache, sheets };
   report.alerts = buildAlerts(report, new Date(Date.now() + IST).getUTCHours());
   await setSetting("director_cache", { at: Date.now(), report });
   return report;
