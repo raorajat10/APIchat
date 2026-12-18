@@ -12,20 +12,21 @@ export const GET = route(async ({ user, url }) => {
   if (!(await canSeeDirector(user))) throw new ApiError(403, "Aapko iski permission nahi hai.");
   const sp = url.searchParams;
   let report = await getDirectorReport(sp.get("fresh") === "1");
-  if (report.ads && !report.ads.check) report = await getDirectorReport(true); // cache from before the "Data ki jaanch" strip
+  if ((report.ads && !report.ads.check) || (report.ads && report.adsMoney === undefined)) report = await getDirectorReport(true); // cache from before the "Data ki jaanch" strip / "Ads ka Paisa" box
   const admin = user.role === "admin";
   const wantWeekly = admin && (sp.has("from") || sp.has("to") || sp.get("part") === "weekly");
   if (wantWeekly && report.ads && !report.ads.facts) report = await getDirectorReport(true); // cache from before the weekly box
   const weekly = wantWeekly && report.ads ? weeklyFor(report, sp.get("from"), sp.get("to")) : null;
   if (sp.get("part") === "weekly") return { weekly };
-  if (!admin) return { report: slim(report) };
+  if (!admin) return { report: slim(report, false) };
   const config = await getDirectorConfig();
   const managers = await q("SELECT id, name, email FROM users WHERE role = 'manager' AND active ORDER BY name");
   return { report: slim(report), config, managers, weekly };
 }, "agent", { manager: true });
 
-// The per-lead facts stay on the server.
-function slim(r: DirectorReport): DirectorReport {
+// The per-lead facts stay on the server; a manager does not get "Ads ka Paisa".
+function slim(r: DirectorReport, admin = true): DirectorReport {
+  if (!admin) r = { ...r, adsMoney: null }; // "Ads ka Paisa" is admin only
   if (!r.ads) return r;
   const { facts: _f, spendFacts: _s, ...ads } = r.ads;
   void _f;

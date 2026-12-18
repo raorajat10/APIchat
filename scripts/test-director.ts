@@ -1,6 +1,7 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
 import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, arrivalFromRemarks, costPer, kwFromText, leadMobile, orderKw, pipelineKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
+import { adsMoney, changePlatforms, ledgerPlatform } from "../src/lib/adsMoney";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
 
 let fail = 0;
@@ -340,6 +341,61 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
   await readTabsCached("sheetX", ["A"], st, noMod);
   eq("cache: Drive unknown = always read", reads, 5);
   eq("cache: other tabs list = other entry", (await readTabsCached("sheetX", ["A", "B"], st, { ...deps, modified: async () => mod })).ok && reads, 6);
+  // ---------- "Ads ka Paisa" (Ads Ledger + Ads Changes Log, 18 Dec 2026) ----------
+  {
+    const T0 = "2026-12-18";
+    const H = ["Date", "Platform", "Ad set / Campaign", "Ad", "Spend (Rs)", "Impressions", "Clicks", "Leads", "Cost per lead (Rs)", "Updated (IST)"];
+    const L = (date: string, p: string, ad: string, spend: number, leads: number, clicks = 1) => [date, p, p === "Google" ? "Sarvatra - Ghar Solar" : "A – Jaipur", ad, String(spend), "100", String(clicks), String(leads), "", "2026-12-18 15:53"];
+    const ledger = [H,
+      L("2026-12-01", "Meta", "A1", 100, 2),
+      ...["2026-12-11", "2026-12-12", "2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17"].flatMap((d) => [L(d, "Meta", "A1", 100, 2), L(d, "Google", "(campaign)", 200, 1)]),
+      L("2026-12-13", "Meta", "A1", 100, 2), // Sunday: no Google row
+      L("2026-12-17", "Meta", "A5 waste", 350, 0),
+      L("2026-12-17", "Meta", "A9 cheap", 60, 3),
+      ["17/12/2026", "Meta", "A – Jaipur", "A1", "₹1,000", "", "", "0"], // dd/mm + ₹ format
+      ["", "Meta", "x", "y", "50"], // no date: skipped
+      ["2026-12-10", "TikTok", "x", "y", "50"], // unknown platform: skipped
+      L(T0, "Meta", "A1", 40, 1),
+    ];
+    const changes = [["Date", "Time", "Platform", "Kya badla", "Kyun", "Kisne (approval)", "Budget asar (Rs/din)", "Result check kab"],
+      ["14/12/2026", "10:00", "Google Sarvatra", "Budget 350 -> 500", "Budget badhana", "Director", "150", "17/12/2026"],
+      ["16/12/2026", "", "Google RBH", "CPC limit", "RBH", "Claude", "0", "20/12/2026"],
+      ["17/12/2026", "17:40", "Meta", "Band: A3", "lead nahi", "Claude", "-100", "20/12/2026"],
+      ["18/12/2026", "09:00", "Meta + Google", "Funds", "31 Dec tak", "Director", "-", "-"],
+      ["", "", "Meta", "", "", "", "", ""],
+    ];
+    const m = adsMoney(ledger, changes, T0);
+    eq("money: rows / skipped", [m.rows, m.skipped], [18, 2]);
+    eq("money: ledger range + last update", [m.first, m.last, m.updated], ["2026-12-01", T0, "2026-12-18 15:53"]);
+    eq("money: today so far (partial)", m.today, { spend: 40, leads: 1, cpl: 40, meta: 40, google: 0 });
+    eq("money: yesterday incl. dd/mm ₹1,000 row", [m.yesterday.spend, m.yesterday.leads, m.yesterday.meta, m.yesterday.google], [1710, 6, 1510, 200]);
+    eq("money: last 7 full days (11–17 Dec, not today)", [m.last7.spend, m.last7.leads], [3310, 23]);
+    eq("money: prev 7 days (4–10 Dec)", m.prev7.spend, 0);
+    eq("money: month incl. today", m.month.spend, 3450);
+    eq("money: 30 chart days, today last", [m.days.length, m.days[29].date, m.days[29].partial], [30, T0, true]);
+    eq("money: today point = real partial spend, Google null (no row), never 0", [m.days[29].Meta, m.days[29].Google, m.days[29].GoogleLeads], [40, null, null]);
+    eq("money: before first ledger day = null", [m.days[0].date, m.days[0].Meta, m.days[0].Google], ["2026-11-19", null, null]);
+    eq("money: Google before its first day null, Sunday after it 0", [m.days.find((d) => d.date === "2026-12-10")!.Google, m.days.find((d) => d.date === "2026-12-13")!.Google], [null, 0]);
+    eq("money: Meta gap day after start = 0", m.days.find((d) => d.date === "2026-12-05")!.Meta, 0);
+    const noToday = adsMoney(ledger.filter((r) => r[0] !== T0), [], T0);
+    eq("money: no row for today -> today null, chart point null (not 0)", [noToday.today, noToday.days[29].Meta, noToday.days[29].Google], [null, null, null]);
+    const ad = (n: string) => m.ads.find((a) => a.ad === n);
+    eq("money: waste ad (₹350, 0 leads)", [ad("A5 waste")?.flag, ad("A5 waste")?.spend], ["waste", 350]);
+    eq("money: best ad = lowest ₹/lead with 3+ leads", [ad("A9 cheap")?.flag, ad("A9 cheap")?.cpl], ["best", 20]);
+    eq("money: ad 7 days + today column", [ad("A1")?.spend, ad("A1")?.leads, ad("A1")?.today], [1700, 14, 40]);
+    eq("money: ads sorted by spend", m.ads[0].ad, "A1");
+    eq("money: changes newest first, empty row dropped", m.changes.map((c) => c.date), [T0, "2026-12-17", "2026-12-16", "2026-12-14"]);
+    const c = (d: string) => m.changes.find((x) => x.date === d)!;
+    eq("money: change platforms (RBH not in ledger)", [c(T0).on, c("2026-12-16").on, c("2026-12-14").on], [["Meta", "Google"], [], ["Google"]]);
+    eq("money: budget + check due", [c("2026-12-14").budget, c("2026-12-14").due, c("2026-12-17").budget, c("2026-12-17").due, c(T0).budget, c(T0).checkOn], [150, true, -100, false, null, null]);
+    eq("money: before window (11–13 Dec, Google, Sunday counted as a day)", c("2026-12-14").before, { days: 3, spend: 400, perDay: 133, leads: 2, cpl: 200 });
+    eq("money: after window (15–17 Dec)", c("2026-12-14").after, { days: 3, spend: 600, perDay: 200, leads: 3, cpl: 200 });
+    eq("money: change yesterday -> no after yet (today not a full day)", c("2026-12-17").after, null);
+    eq("money: RBH change -> no before/after", [c("2026-12-16").before, c("2026-12-16").after], [null, null]);
+    const empty = adsMoney([], [], T0);
+    eq("money: no tab -> not ok", [empty.ok, empty.ledgerTab, empty.changesTab, empty.days.every((d) => d.Meta === null && d.Google === null)], [false, false, false, true]);
+    eq("money: platform words", [ledgerPlatform("Facebook"), ledgerPlatform("Google Ads"), ledgerPlatform("x"), changePlatforms("Zapier")], ["Meta", "Google", null, []]);
+  }
   console.log(fail ? `RESULT: FAIL (${fail})` : "RESULT: PASS");
   process.exit(fail ? 1 : 0);
 })();

@@ -1,0 +1,118 @@
+"use client";
+import { ReactNode } from "react";
+import { LineChart } from "@/components/LineChart";
+import { MONEY_RULES, type AdsMoney, type Money, type MoneyChange, type MoneyWindow } from "@/lib/adsMoney";
+
+// "Ads ka Paisa" (owner's request 18 Dec 2026). Admin only. Data: "Ads Ledger" +
+// "Ads Changes Log" tabs of the Website Leads sheet, read-only.
+
+const inr = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
+const money = (n: number | null) => (n === null ? "—" : inr(n));
+const dd = (iso: string) => iso.slice(8, 10) + "/" + iso.slice(5, 7);
+const dm = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short" });
+const COLOR = { Meta: "#257de0", Google: "#f47230" };
+
+export function AdsMoneyBox({ m }: { m: AdsMoney }) {
+  if (!m.ok) {
+    return <p className="text-sm text-mute">{m.ledgerTab ? "'Ads Ledger' tab mein abhi koi sahi row nahi mili (Date, Platform, Spend columns chahiye)." : "Website Leads sheet mein 'Ads Ledger' tab nahi mila, ya khaali hai."}</p>;
+  }
+  const labels = m.days.map((d) => (d.partial ? dd(d.date) + " (aaj)" : dd(d.date)));
+  const ch = m.last7.cpl !== null && m.prev7.cpl !== null ? Math.round(((m.last7.cpl - m.prev7.cpl) / m.prev7.cpl) * 100) : null;
+  return (
+    <div className="space-y-5">
+      <p className="text-xs text-mute">
+        Ledger: {m.first ? dm(m.first) : "—"} se {m.last ? dm(m.last) : "—"} · {m.rows} rows{m.updated ? ` · aakhri update ${m.updated}` : ""}
+        {m.skipped ? <span className="text-accent"> · {m.skipped} row chhodi (date / platform samajh nahi aaya)</span> : null}
+        {" · "}Leads = Meta / Google ke hisaab se (form leads), sheet wali leads upar section 5 mein.
+      </p>
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <Tile label="Aaj ab tak" m={m.today} sub={m.today ? `${m.updated?.slice(11) ?? ""} tak · din abhi chal raha` : "Aaj ki row abhi ledger mein nahi"} />
+        <Tile label="Kal" m={m.yesterday} />
+        <Tile label="Pichhle 7 din" m={m.last7} sub={`${inr(m.last7.spend / 7)}/din${ch === null ? "" : ` · ₹/lead ${ch > 0 ? "▲" : "▼"} ${Math.abs(ch)}% vs pehle 7 din`}`} bad={ch !== null && ch >= 25} />
+        <Tile label="Is mahine (aaj tak)" m={m.month} />
+        <Tile label="Shuru se kul" m={m.all} />
+      </div>
+      <div className="grid gap-5 lg:grid-cols-2">
+        <Box title="Roz ka kharcha: Meta vs Google (30 din)">
+          <LineChart labels={labels} format={inr} series={(["Meta", "Google"] as const).map((p) => ({ name: p, values: m.days.map((d) => d[p]), color: COLOR[p] }))} />
+        </Box>
+        <Box title="Roz leads (Meta / Google ke hisaab se, 30 din)">
+          <LineChart labels={labels} series={(["Meta", "Google"] as const).map((p) => ({ name: p, values: m.days.map((d) => d[`${p}Leads`]), color: COLOR[p] }))} />
+        </Box>
+      </div>
+      <p className="-mt-3 text-[11px] text-mute">Aaj ka din abhi chal raha hai: aaj ka point sirf tab dikhta hai jab ledger mein aaj ki row ho (us waqt tak ka kharcha), warna khaali, 0 nahi.</p>
+
+      <div>
+        <h3 className="mb-2 text-xs font-semibold text-mute">AD WISE: PICHHLE {MONEY_RULES.adDays} DIN (aaj ke bina)</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[640px] text-sm">
+            <thead><tr className="text-left text-xs text-mute"><th className="py-1.5 pr-3 font-medium">Ad</th><th className="pr-3 font-medium">Kharcha</th><th className="pr-3 font-medium">Leads</th><th className="pr-3 font-medium">₹ / lead</th><th className="pr-3 font-medium">Clicks</th><th className="font-medium">Aaj ab tak</th></tr></thead>
+            <tbody>
+              {m.ads.map((a) => (
+                <tr key={a.platform + a.adSet + a.ad} className={`border-t border-line ${a.flag === "waste" ? "bg-red-50" : a.flag === "best" ? "bg-emerald-50" : ""}`}>
+                  <td className="py-1.5 pr-3">
+                    <div className="flex items-center gap-1.5"><span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: COLOR[a.platform] }} /><span className="font-medium">{a.ad && a.ad !== "(campaign)" ? a.ad : a.adSet}</span>
+                      {a.flag === "waste" ? <span className="text-xs font-semibold text-accent">· paisa ja raha, lead nahi</span> : a.flag === "best" ? <span className="text-xs font-semibold text-emerald-700">· sabse sasti lead</span> : null}</div>
+                    {a.ad && a.ad !== "(campaign)" ? <div className="truncate pl-3.5 text-xs text-mute" title={a.adSet}>{a.adSet}</div> : null}
+                  </td>
+                  <td className="pr-3 tabular-nums">{inr(a.spend)}</td>
+                  <td className="pr-3 tabular-nums">{a.leads}</td>
+                  <td className="pr-3 tabular-nums">{money(a.cpl)}</td>
+                  <td className="pr-3 tabular-nums">{a.clicks}</td>
+                  <td className="tabular-nums text-mute">{a.today ? inr(a.today) : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!m.ads.length ? <p className="py-2 text-sm text-mute">Pichhle {MONEY_RULES.adDays} din mein koi kharcha nahi.</p> : null}
+        </div>
+      </div>
+
+      <div>
+        <h3 className="mb-2 text-xs font-semibold text-mute">ADS MEIN BADLAV (Ads Changes Log) · pehle {MONEY_RULES.windowDays} din vs baad ke {MONEY_RULES.windowDays} din</h3>
+        {!m.changes.length ? <p className="text-sm text-mute">{m.changesTab ? "Changes Log mein abhi koi badlav nahi." : "'Ads Changes Log' tab nahi mila."}</p> : (
+          <ul className="space-y-2">{m.changes.map((c, i) => <Change key={i} c={c} />)}</ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Tile({ label, m, sub, bad }: { label: string; m: Money | null; sub?: string; bad?: boolean }) {
+  return (
+    <div className={`rounded-xl border p-3 ${bad ? "border-red-200 bg-red-50" : "border-line bg-white"}`}>
+      <div className="text-xs text-mute">{label}</div>
+      <div className="mt-1 text-2xl font-semibold tabular-nums">{m ? inr(m.spend) : "—"}</div>
+      {m ? <div className="text-xs text-mute">{m.leads} leads · {money(m.cpl)}/lead</div> : null}
+      {m && (m.meta || m.google) ? <div className="text-xs text-mute">Meta {inr(m.meta)} · Google {inr(m.google)}</div> : null}
+      {sub ? <div className={`text-xs ${bad ? "font-semibold text-accent" : "text-mute"}`}>{sub}</div> : null}
+    </div>
+  );
+}
+
+function Change({ c }: { c: MoneyChange }) {
+  const w = (x: MoneyWindow | null) => (x ? `${inr(x.perDay)}/din · ${x.leads} leads · ${money(x.cpl)}/lead` : "—");
+  const better = c.before?.cpl != null && c.after?.cpl != null ? c.after.cpl < c.before.cpl : null;
+  return (
+    <li className="rounded-lg border border-line p-3 text-sm">
+      <div className="flex flex-wrap items-baseline gap-x-2">
+        <span className="font-semibold">{dm(c.date)}{c.time ? " " + c.time : ""}</span>
+        <span className="text-xs text-mute">{c.platform}{c.who ? " · " + c.who : ""}</span>
+        {c.budget ? <span className={`text-xs font-semibold ${c.budget > 0 ? "text-amber-700" : "text-emerald-700"}`}>{c.budget > 0 ? "+" : "−"}{inr(Math.abs(c.budget))}/din</span> : null}
+        {c.checkOn ? <span className={`ml-auto text-xs ${c.due ? "font-semibold text-accent" : "text-mute"}`}>{c.due ? "● Result check ka din aa gaya" : "Result check"} {dm(c.checkOn)}</span> : null}
+      </div>
+      <div className="mt-1">{c.what}</div>
+      {c.why ? <div className="text-xs text-mute">Kyun: {c.why}</div> : null}
+      {c.on.length ? (
+        <div className="mt-1.5 grid gap-1 text-xs sm:grid-cols-2">
+          <div><span className="text-mute">Pehle: </span>{w(c.before)}</div>
+          <div><span className="text-mute">Baad: </span>{c.after ? <span className={better === null ? "" : better ? "font-semibold text-emerald-700" : "font-semibold text-accent"}>{w(c.after)}{c.after.days < MONEY_RULES.windowDays ? ` (${c.after.days} din)` : ""}</span> : <span className="text-mute">abhi poora din nahi guzra</span>}</div>
+        </div>
+      ) : <div className="mt-1 text-xs text-mute">Is badlav ka kharcha ledger mein nahi (jaise RBH / Zapier).</div>}
+    </li>
+  );
+}
+
+function Box({ title, children }: { title: string; children: ReactNode }) {
+  return <div><h3 className="mb-2 text-xs font-semibold text-mute">{title.toUpperCase()}</h3>{children}</div>;
+}

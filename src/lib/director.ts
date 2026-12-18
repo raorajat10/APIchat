@@ -1,5 +1,6 @@
 import { one, q } from "@/db";
 import { AdsReport, adsReport, orderKw, pipelineKw } from "./ads";
+import { AdsMoney, adsMoney } from "./adsMoney";
 import { istMidnight, metaSpend } from "./billing";
 import { getSetting, setSetting } from "./settings";
 import { sheetDate } from "./sheetLeads";
@@ -96,6 +97,7 @@ export type DirectorReport = {
     upcomingVisits: number; hot: number; runningCampaigns: number; autoOn: boolean; autoToday: string[]; spendMonth: number | null; rcsToday: number;
     daily: { date: string; sent: number; read: number; replies: number; visits: number }[] };
   ads: AdsReport | null;
+  adsMoney?: AdsMoney | null; // "Ads ka Paisa" box (Ads Ledger + Ads Changes Log), admin only
   complaints: { ok: boolean; error?: string; configured: boolean; open: number; overdue: number; closedMonth: number; total: number; list: { date: string; customer: string; issue: string; owner: string; status: string; age: number }[] };
   alerts: { level: "red" | "amber"; text: string }[];
   cache?: CacheStats; // how many sheets came from the cache vs were read again
@@ -509,10 +511,12 @@ async function build(): Promise<DirectorReport> {
   }
 
   let ads: AdsReport | null = null;
+  let adsMoneyR: AdsMoney | null = null;
   if (cfg.adsSheet && canRead) {
-    const res = await read("Website Leads (ads) sheet", cfg.adsSheet, ["Website Leads", "Ad Spend"]);
+    const res = await read("Website Leads (ads) sheet", cfg.adsSheet, ["Website Leads", "Ad Spend", "Ads Ledger", "Ads Changes Log"]);
     if (res.ok) {
       const spend = res.tabs["Ad Spend"];
+      adsMoneyR = adsMoney(res.tabs["Ads Ledger"] ?? [], res.tabs["Ads Changes Log"] ?? [], today);
       ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], leadOwners: ["", ...tabNames], calling: [...callingTabs, tusharLeads], callingNames: [...tabNames, SALES_TL],
         callingLeadTabs: tusharLeads.length ? [{ rows: tusharLeads, owner: SALES_TL }] : [], fieldVisits, pipeline, spend: spend.length ? spend : null }, today);
     } else setup.push(shareHint("Website Leads (ads) sheet", res.error));
@@ -528,7 +532,7 @@ async function build(): Promise<DirectorReport> {
     }
   }
 
-  const report: DirectorReport = { at: new Date().toISOString(), today, setup, presales, sales, money, whatsapp: await whatsappReport(), ads, complaints, alerts: [], cache, sheets };
+  const report: DirectorReport = { at: new Date().toISOString(), today, setup, presales, sales, money, whatsapp: await whatsappReport(), ads, adsMoney: adsMoneyR, complaints, alerts: [], cache, sheets };
   report.alerts = buildAlerts(report, new Date(Date.now() + IST).getUTCHours());
   await setSetting("director_cache", { at: Date.now(), report });
   return report;

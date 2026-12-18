@@ -3,6 +3,7 @@ import { ReactNode, useState } from "react";
 import { FlowLine, LineChart } from "@/components/LineChart";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 import type { DirectorConfig, DirectorReport, TelecallerReport } from "@/lib/director";
+import { AdsMoneyBox } from "./AdsMoney";
 import { WeeklyAds } from "./WeeklyAds";
 
 type Data = { report: DirectorReport; config?: DirectorConfig; managers?: { id: number; name: string; email: string }[] };
@@ -203,6 +204,12 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
         {r.whatsapp.rcsToday ? <p className="mt-2 text-xs text-mute">RCS aaj: {r.whatsapp.rcsToday} messages</p> : null}
         {!r.whatsapp.live ? <p className="mt-2 text-xs text-amber-700">Test mode: WhatsApp live nahi hai.</p> : null}
       </Section>
+
+      {admin && r.adsMoney !== undefined ? (
+        <Section title="Ads ka Paisa: Meta + Google" note="Website Leads sheet ke 'Ads Ledger' aur 'Ads Changes Log' tab se (sirf padha jaata hai). Sirf admin ko dikhta hai.">
+          {r.adsMoney ? <AdsMoneyBox m={r.adsMoney} /> : <Empty text="Website Leads sheet abhi nahi padhi ja saki (upar 'Dhyan dein' dekhein)." />}
+        </Section>
+      ) : null}
 
       <Section title="5. Ads: Meta + Google" note="Ad leads (Website Leads sheet + telecaller sheets) ko mobile number se calling aur Field Visits se milaya. Kharcha 'Ad Spend' tab se.">
         {!r.ads ? <Empty text="Website Leads sheet abhi nahi padhi ja saki (upar 'Dhyan dein' dekhein)." /> : <Ads a={r.ads} />}
