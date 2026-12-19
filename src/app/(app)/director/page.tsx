@@ -1,9 +1,11 @@
 "use client";
-import { ReactNode, useState } from "react";
+import { ReactNode, useState, useSyncExternalStore } from "react";
 import { FlowLine, LineChart } from "@/components/LineChart";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 import type { DirectorConfig, DirectorReport, TelecallerReport } from "@/lib/director";
+import { nowIst } from "@/lib/review";
 import { AdsMoneyBox } from "./AdsMoney";
+import { Review } from "./Review";
 import { WeeklyAds } from "./WeeklyAds";
 
 type Data = { report: DirectorReport; config?: DirectorConfig; managers?: { id: number; name: string; email: string }[] };
@@ -15,12 +17,35 @@ const pct = (a: number, b: number) => (b ? Math.round((a / b) * 100) : 0);
 const dd = (iso: string) => iso.slice(8, 10) + "/" + iso.slice(5, 7);
 const mon = (ym: string) => new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "short" });
 
+const VIEW_EVENT = "director-view";
+function subscribeView(cb: () => void) {
+  window.addEventListener("popstate", cb);
+  window.addEventListener(VIEW_EVENT, cb);
+  return () => {
+    window.removeEventListener("popstate", cb);
+    window.removeEventListener(VIEW_EVENT, cb);
+  };
+}
+function readView(): "dash" | "tl" | "tc" {
+  const v = new URLSearchParams(window.location.search).get("view");
+  return v === "tl" || v === "tc" ? v : "dash";
+}
+
 export default function Director() {
   const [fresh, setFresh] = useState(0);
   const { data, error, reload } = useLoad<Data>(fresh ? `/api/director?fresh=1&n=${fresh}` : "/api/director", 5 * 60 * 1000);
   const [busy, setBusy] = useState(false);
   const [settings, setSettings] = useState(false);
   const r = data?.report;
+  // "TL Review" / "Telecaller Review" (spec v3, 19 Dec 2026): kept in the URL (?view=tl|tc)
+  const view = useSyncExternalStore(subscribeView, readView, () => "dash" as const);
+  function go(v: "dash" | "tl" | "tc") {
+    const u = new URL(window.location.href);
+    if (v === "dash") u.searchParams.delete("view");
+    else u.searchParams.set("view", v);
+    window.history.replaceState(null, "", u.toString());
+    window.dispatchEvent(new Event(VIEW_EVENT));
+  }
 
   async function refresh() {
     setBusy(true);
@@ -39,8 +64,17 @@ export default function Director() {
         </div>
       }
     >
-      {error && !r ? <Card className="p-4 text-sm text-accent">{error}</Card> : null}
-      {!r ? <div className="text-sm text-mute">Sheets se data padh rahe hain (10–20 second)...</div> : <Report r={r} admin={!!data?.config} />}
+      <div className="mx-auto mb-4 flex max-w-7xl flex-wrap gap-2">
+        {([["dash", "Dashboard"], ["tl", "TL Review (Tushar)"], ["tc", "Telecaller Review"]] as const).map(([k, label]) => (
+          <button key={k} onClick={() => go(k)} className={`rounded-lg border px-4 py-2 text-sm font-medium ${view === k ? "border-brand bg-brand text-white" : "border-line bg-white hover:bg-canvas"}`}>{label}</button>
+        ))}
+      </div>
+      {view !== "dash" ? <Review key={view} view={view} today={r?.today ?? nowIst()} /> : (
+        <>
+          {error && !r ? <Card className="p-4 text-sm text-accent">{error}</Card> : null}
+          {!r ? <div className="text-sm text-mute">Sheets se data padh rahe hain (10–20 second)...</div> : <Report r={r} admin={!!data?.config} />}
+        </>
+      )}
       {settings && data?.config ? <Settings config={data.config} managers={data.managers ?? []} onClose={() => setSettings(false)} onDone={() => { setSettings(false); setFresh(Date.now()); reload(); }} /> : null}
     </Page>
   );

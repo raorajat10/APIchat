@@ -1,6 +1,7 @@
 import { one, q } from "@/db";
 import { AdsReport, adsReport, orderKw, pipelineKw } from "./ads";
 import { AdsMoney, adsMoney } from "./adsMoney";
+import { CallRow, FvRow, parseCalling, parseFieldVisits } from "./review";
 import { istMidnight, metaSpend } from "./billing";
 import { getSetting, setSetting } from "./settings";
 import { sheetDate } from "./sheetLeads";
@@ -536,4 +537,27 @@ async function build(): Promise<DirectorReport> {
   report.alerts = buildAlerts(report, new Date(Date.now() + IST).getUTCHours());
   await setSetting("director_cache", { at: Date.now(), report });
   return report;
+}
+
+// ---------- "TL Review" + "Telecaller Review" (spec claude/director-review-screens-spec.md v3) ----------
+// Same sheets and the SAME tab lists as build(), so readTabsCached reuses the cache
+// (a sheet is read again only when it changed). READ-ONLY.
+export type ReviewData = { today: string; fv: FvRow[]; fvError?: string; calling: { name: string; target: Targets; rows: CallRow[]; error?: string }[] };
+
+export async function getReviewData(): Promise<ReviewData> {
+  const cfg = await getDirectorConfig();
+  const today = todayIst();
+  if (!sheetReaderConfigured()) return { today, fv: [], fvError: "Google service account set nahi hai", calling: [] };
+  const [sales, ...tcs] = await Promise.all([
+    cfg.salesSheet ? readTabsCached(cfg.salesSheet, ["Field Visits", "Pipeline", "Website Leads"]) : Promise.resolve({ ok: false as const, error: "Sales sheet set nahi" }),
+    ...cfg.telecallers.map((tc) => readTabsCached(tc.id, ["Meri Calling", "Website Leads"])),
+  ]);
+  const fv = sales.ok ? parseFieldVisits(sales.tabs["Field Visits"] ?? [], pipelineKw(sales.tabs["Pipeline"] ?? [])) : [];
+  return {
+    today, fv, ...(sales.ok ? {} : { fvError: sheetErrorHint("Tushar ki TL sales sheet", sales.error) }),
+    calling: cfg.telecallers.map((tc, i) => {
+      const r = tcs[i];
+      return r.ok ? { name: tc.name, target: tc.target, rows: parseCalling(r.tabs["Meri Calling"] ?? [], today) } : { name: tc.name, target: tc.target, rows: [], error: sheetErrorHint(`${tc.name} ki calling sheet`, r.error) };
+    }),
+  };
 }

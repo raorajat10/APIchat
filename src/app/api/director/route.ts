@@ -1,7 +1,8 @@
 import { q } from "@/db";
 import { ApiError, route } from "@/lib/api";
 import { ISO_DAY, adRanges, weeklyAds } from "@/lib/ads";
-import { canSeeDirector, DirectorReport, getDirectorConfig, getDirectorReport, sheetId, Targets, todayIst } from "@/lib/director";
+import { canSeeDirector, DirectorReport, getDirectorConfig, getDirectorReport, getReviewData, sheetId, Targets, todayIst } from "@/lib/director";
+import { ISO, Range, inRange, reviewRanges, tcFilter, tcReview, tlReview } from "@/lib/review";
 import { logEvent } from "@/lib/messaging";
 import { setSetting } from "@/lib/settings";
 
@@ -11,6 +12,7 @@ import { setSetting } from "@/lib/settings";
 export const GET = route(async ({ user, url }) => {
   if (!(await canSeeDirector(user))) throw new ApiError(403, "Aapko iski permission nahi hai.");
   const sp = url.searchParams;
+  if (sp.get("part") === "review") return reviewPart(sp);
   let report = await getDirectorReport(sp.get("fresh") === "1");
   if ((report.ads && !report.ads.check) || (report.ads && report.adsMoney === undefined)) report = await getDirectorReport(true); // cache from before the "Data ki jaanch" strip / "Ads ka Paisa" box
   const admin = user.role === "admin";
@@ -32,6 +34,29 @@ function slim(r: DirectorReport, admin = true): DirectorReport {
   void _f;
   void _s;
   return { ...r, ads };
+}
+
+// "TL Review" + "Telecaller Review" (?part=review&from=&to=&tc=Priyanshi). Admin + allowed managers.
+// Only the rows some count or list needs are sent (the lists are filtered in the page
+// with the same functions that count, so a number and its list always agree).
+async function reviewPart(sp: URLSearchParams) {
+  const d = await getReviewData();
+  const today = d.today;
+  const def = reviewRanges(today).month;
+  let from = sp.get("from") ?? "", to = sp.get("to") ?? "";
+  if (!ISO.test(from) || !ISO.test(to)) ({ from, to } = def);
+  if (from > to) [from, to] = [to, from];
+  const range: Range = { from, to };
+  const tl = tlReview(d.fv, range, today);
+  const names = d.calling.map((c) => c.name);
+  const pick = d.calling.find((c) => c.name.toLowerCase() === (sp.get("tc") ?? "").toLowerCase()) ?? d.calling.find((c) => c.name === "Priyanshi") ?? d.calling[0];
+  let tc = null;
+  if (pick) {
+    const t = tcReview(pick.name, pick.rows, d.fv, range, today, pick.target);
+    const need = new Set([...["calls", "adLeads", "adNoCall", "fuLate"].flatMap((k) => tcFilter(pick.rows, k, range, today))]);
+    tc = { ...t, calls: pick.rows.filter((r) => need.has(r) || inRange(r.arrival, range)), error: pick.error };
+  }
+  return { today, range, tl, tc, telecallers: names, fvError: d.fvError ?? null };
 }
 
 const MAX_DAYS = 400;

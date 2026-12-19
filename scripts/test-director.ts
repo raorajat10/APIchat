@@ -2,6 +2,7 @@
 import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, arrivalFromRemarks, costPer, kwFromText, leadMobile, orderKw, pipelineKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
 import { adsMoney, changePlatforms, ledgerPlatform } from "../src/lib/adsMoney";
+import { adArrival, notClosedList, parseCalling, parseFieldVisits, reasonGroups, reasonText, reviewRanges, sourceOf, speedOf, tcFilter, tcReview, tlFilter, tlReview } from "../src/lib/review";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
 
 let fail = 0;
@@ -395,6 +396,67 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
     const empty = adsMoney([], [], T0);
     eq("money: no tab -> not ok", [empty.ok, empty.ledgerTab, empty.changesTab, empty.days.every((d) => d.Meta === null && d.Google === null)], [false, false, false, true]);
     eq("money: platform words", [ledgerPlatform("Facebook"), ledgerPlatform("Google Ads"), ledgerPlatform("x"), changePlatforms("Zapier")], ["Meta", "Google", null, []]);
+  }
+
+  // ---------- TL Review + Telecaller Review (spec v3, 19 Dec 2026) ----------
+  {
+    const T0 = "2026-12-19";
+    const fh = ["Visit Date", "Done By", "Lead ID", "Customer Name", "Mobile", "Area", "Type", "Lead Source", "Result", "System Size (kW)", "Quote Value (Rs)", "Advance Received (Rs)", "Next Step", "Next Follow-up Date", "Follow-up Done", "Remarks", "Telecaller (auto)"];
+    const fr = (o: Record<string, string>) => fh.map((h) => o[h] ?? "");
+    const fvRows = [
+      ["Field Visits: Tushar & Rakesh (this month)"], ["Name", "Visits done", "Visit target"], ["Tushar", "7", "100"], ["Rakesh", "4", "100"], ["Team total"], ["Telecaller jo visit..."], fh,
+      fr({ "Visit Date": "02/12/2026", "Done By": "Tushar", "Lead ID": "JGP-1", "Customer Name": "A", Result: "Order", "System Size (kW)": "5", "Quote Value (Rs)": "Rs 285,000", "Telecaller (auto)": "Priyanshi" }),
+      fr({ "Visit Date": "03/12/2026", "Lead ID": "WEB-018", "Customer Name": "B", Result: "Order", "Next Step": "5 kw order", "Telecaller (auto)": "Bhoomika" }),
+      fr({ "Visit Date": "04/12/2026", "Done By": "Rakesh", "Lead ID": "META-040", "Customer Name": "C", Result: "Not interested", "Quote Value (Rs)": "Rs 1,00,000", "Next Step": "rate kam chaiye 10 kw dcr", "Remarks": "Telecaller: Priyanshi | Time: 11:00 AM | [AD Meta ad 03/12 08:52] Bill · Apna ghar: Haan", "Telecaller (auto)": "Priyanshi" }),
+      fr({ "Visit Date": "05/12/2026", "Lead ID": "JGP-2", "Customer Name": "D", Result: "Thinking", "Quote Value (Rs)": "Rs 3,00,000", "Next Step": "papa se puch kar batayenge", "Follow-up Done": "FALSE", "Telecaller (auto)": "Priyanshi" }),
+      fr({ "Visit Date": "06/12/2026", "Lead ID": "JGP-3", "Customer Name": "E", Result: "Quotation given", "Next Step": "", Remarks: "Telecaller: Bhoomika | Time: 2:00 PM | separate meeting", "Follow-up Done": "TRUE", "Telecaller (auto)": "Bhoomika" }),
+      fr({ "Visit Date": "07/12/2026", "Lead ID": "JGP-4", "Customer Name": "F", Result: "No-show", "Telecaller (auto)": "Priyanshi" }),
+      fr({ "Visit Date": "08/12/2026", "Lead ID": "JGP-5", "Customer Name": "G", Result: "", "Done By": "Tushar", "Telecaller (auto)": "Priyanshi" }),
+      fr({ "Visit Date": "08/12/2026", "Lead ID": "RRSE09", "Customer Name": "H", "Lead Source": "Referral", Result: "Thinking", "Next Step": "solar square se compare", "Done By": "Tushar" }),
+      fr({ "Visit Date": "30/11/2026", "Lead ID": "JGP-9", "Customer Name": "Old", Result: "Order" }), // before range
+      fr({ "Visit Date": "25/12/2026", "Lead ID": "JGP-8", "Customer Name": "Future", Result: "" }), // after range
+      fr({ "Visit Date": "09/12/2026" }), // empty row (no customer, no lead id): skipped
+    ];
+    const fv = parseFieldVisits(fvRows);
+    eq("review: empty row skipped, all dated rows kept", fv.length, 10);
+    const R = { from: "2026-12-01", to: T0 };
+    const t = tlReview(fv, R, T0);
+    eq("review: fix / hui / order / close nahi / no-show / khaali", [t.fix, t.held, t.order, t.notClosed, t.noShow, t.blank], [8, 6, 2, 4, 1, 1]);
+    eq("review: close % = order / hui", [t.closePct, t.notClosedPct], [33, 67]);
+    eq("review: order kW from text when column empty", fv.find((r) => r.leadId === "WEB-018")!.kw, 5);
+    eq("review: sources", t.sources.filter((s) => s.fix).map((s) => [s.source, s.fix, s.held, s.order]), [["Meta", 1, 1, 0], ["Google/Website", 1, 1, 1], ["Cold calling", 5, 3, 1], ["Referral", 1, 1, 0]]);
+    eq("review: Lead ID prefixes + column H", [sourceOf("FB-1"), sourceOf("WA-3"), sourceOf("RBH-1"), sourceOf("REL-1"), sourceOf("REF-1"), sourceOf("", "Own contact"), sourceOf("", "Dealer"), sourceOf("", "", "[AD Google ad 12/12]")], ["Meta", "WhatsApp", "Retail store", "Relative", "Referral", "Relative", "Dealer", "Google/Website"]);
+    eq("review: reason text drops Telecaller / Time / [AD ...]", reasonText("Next", "Telecaller: Priyanshi | Time: 11:00 AM | [AD Meta ad 03/12 08:52] Bill · Apna ghar: Haan | 04/12: papa"), "next 04/12: papa");
+    eq("review: groups (two at once, word start only)", [reasonGroups("rate kam chaiye 10 kw dcr", ""), reasonGroups("", "separate meeting"), reasonGroups("not intrested", ""), reasonGroups("call me monday", "")], [["Rate / price", "Product"], ["Saaf nahi"], ["Saaf nahi"], ["Sochne ka time"]]);
+    eq("review: group counts only on hui par close nahi", t.groups.filter((g) => g.n).map((g) => [g.group, g.n, g.pct]), [["Rate / price", 1, 25], ["Decision maker", 1, 25], ["Doosri company", 1, 25], ["Product", 1, 25], ["Saaf nahi", 1, 25]]);
+    eq("review: list sorted by quote", notClosedList(t.rows).map((r) => r.customer), ["D", "C", "E", "H"]);
+    eq("review: red flags", t.flags.map((f) => [f.key, f.n]), [["blank", 1], ["noBy", 4], ["noText", 2], ["noFollowUp", 2]]);
+    eq("review: every count = its list", [tlFilter(t.rows, "src:Cold calling:held", T0).length, tlFilter(t.rows, "group:Saaf nahi", T0).map((r) => r.customer)], [3, ["E"]]);
+    eq("review: field person", t.people.map((p) => [p.name, p.held, p.order, p.unclear]), [["Rakesh", 1, 0, 0], ["Tushar", 2, 1, 0], ["(khaali)", 3, 1, 1]]);
+    eq("review: telecaller column Q", [tlFilter(t.rows, "tc:Priyanshi:all", T0).length, tlFilter(t.rows, "tc:Priyanshi:decision", T0).map((r) => r.customer)], [5, ["D"]]);
+    eq("review: ranges", reviewRanges(T0), { today: { from: T0, to: T0 }, yesterday: { from: "2026-12-18", to: "2026-12-18" }, week: { from: "2026-12-14", to: T0 }, month: { from: "2026-12-01", to: T0 } });
+    eq("review: ad arrival from remarks", [adArrival("[AD Meta ad 19/12 15:56] Bill", T0), adArrival("[AD Google ad 28/12 10:00]", "2027-01-02"), adArrival("no", T0)], [{ date: T0, time: "15:56" }, { date: "2026-12-28", time: "10:00" }, null]);
+
+    const ch = ["Call Date", "Lead ID", "Customer Name", "Mobile", "Area / Pincode", "Type", "Load (kW)", "Monthly Bill (Rs)", "Attempt No.", "Call Outcome", "Lead Status", "Next Follow-up Date", "Visit / Meeting Date", "Visit Time", "Visit By", "Visit Result", "Remarks", "Follow-up Done", "Aaj ki list (Assigned Date)", "WhatsApp OK?", "Q1: Ghar", "Q2: Decision", "Q3: Kab", "Q4: Chhat", "Q5: Meeting confirm"];
+    const cr = (o: Record<string, string>) => ch.map((h) => o[h] ?? "");
+    const cRows = [["Priyanshi: Daily Call Log"], [""], ["Today"], ["Target"], ["Rule"], ch,
+      cr({ "Call Date": "19/12/2026", "Lead ID": "META-077", Mobile: "9000000001", "Attempt No.": "1", "Call Outcome": "Connected", "Lead Status": "Meeting fixed", Remarks: "[AD Meta ad 19/12 15:56] Bill", "Q1: Ghar": "Apni", "Q2: Decision": "Haan", "Q3: Kab": "Is mahine", "Q4: Chhat": "Haan", "Q5: Meeting confirm": "Haan" }),
+      cr({ "Call Date": "18/12/2026", "Lead ID": "JGP-1", Mobile: "9000000002", "Attempt No.": "1", "Call Outcome": "Connected", "Lead Status": "Meeting fixed", "Q1: Ghar": "Apni" }),
+      cr({ "Call Date": "18/12/2026", "Lead ID": "WEB-30", Mobile: "9000000003", "Attempt No.": "1", "Call Outcome": "Not answered", Remarks: "[AD Google ad 16/12 10:00]" }),
+      cr({ "Call Date": "18/12/2026", "Lead ID": "META-070", Mobile: "9000000004", "Attempt No.": "3", "Call Outcome": "Connected", "Lead Status": "Warm", Remarks: "[AD Meta ad 15/12 09:00]", "Next Follow-up Date": "17/12/2026", "Follow-up Done": "FALSE" }),
+      cr({ "Lead ID": "META-078", Mobile: "9000000005", Remarks: "[AD Meta ad 19/12 16:10]", "Aaj ki list (Assigned Date)": "19/12/2026" }),
+      cr({ "Call Date": "10/11/2026", "Lead ID": "JGP-2", Mobile: "9000000006", "Call Outcome": "Connected", "Lead Status": "Meeting fixed" }), // before range
+    ];
+    const calls = parseCalling(cRows, T0);
+    const tc = tcReview("Priyanshi", calls, fv, R, T0, { dials: 120, connected: 60, meetings: 5 });
+    eq("tc: calls / connected / meetings / per 100", [tc.dials, tc.connected, tc.meetings, tc.per100], [4, 3, 2, 50]);
+    eq("tc: target = per day × working days (1–19 Dec, 2 Sundays)", [tc.days, tc.target], [17, { dials: 2040, meetings: 85 }]);
+    eq("tc: meeting sources", tc.sources.filter((s) => s.n).map((s) => [s.source, s.n, s.pct]), [["Meta", 1, 50], ["Cold calling", 1, 50]]);
+    eq("tc: Q1–Q5 filled", tc.qFilled.map((q) => q.filled), [2, 1, 1, 1, 1]);
+    eq("tc: quality from Field Visits column Q", tc.quality, { fix: 5, held: 3, heldPct: 60, noShow: 1, noShowPct: 20, order: 1, orderPct: 20, decision: 1 });
+    eq("tc: ad speed (days; re-call has its own bucket)", tc.speed.map((s) => [s.key, s.n]), [["sameDay", 1], ["nextDay", 0], ["later", 1], ["recalled", 1], ["noCall", 1]]);
+    eq("tc: speedOf", speedOf(calls[2]), "later");
+    eq("tc: latki hui", [tc.adNoCall, tc.fuLate, tcFilter(calls, "adNoCall", R, T0).map((r) => r.leadId)], [1, 1, ["META-078"]]);
   }
   console.log(fail ? `RESULT: FAIL (${fail})` : "RESULT: PASS");
   process.exit(fail ? 1 : 0);
