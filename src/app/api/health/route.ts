@@ -1,4 +1,5 @@
 import { one } from "@/db";
+import { dialerConfigured } from "@/lib/dialerLead";
 import { getRcsSettings, rcsConfigured } from "@/lib/rcs";
 import { sheetsConfigured } from "@/lib/sheets";
 import { isDryRun } from "@/lib/whatsapp";
@@ -21,6 +22,7 @@ export async function GET() {
       rcs_configured: rcsConfigured(),
       // "Campaign ke saath RCS bhi bhejo" (off = only "Test bhejo" can send RCS).
       rcs_with_campaigns: rcs.enabled,
+      dialer_configured: dialerConfigured(),
     });
   } catch {
     return Response.json({ ok: false, database: "down" }, { status: 503 });

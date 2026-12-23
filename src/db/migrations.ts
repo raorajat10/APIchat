@@ -268,4 +268,21 @@ ALTER TABLE rcs_replies ENABLE ROW LEVEL SECURITY;
 ALTER TABLE rcs_webhook_calls ENABLE ROW LEVEL SECURITY;
 `,
   },
+  {
+    // WhatsApp leads pushed to the telecaller's dialer (dialerLead.ts): one row
+    // per contact, kind of event and IST day. ok: NULL = being sent.
+    id: 11,
+    sql: `
+CREATE TABLE IF NOT EXISTS dialer_pushes (
+  contact_id INTEGER NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  day DATE NOT NULL,
+  ok BOOLEAN,
+  error TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (contact_id, key, day)
+);
+ALTER TABLE dialer_pushes ENABLE ROW LEVEL SECURITY;
+`,
+  },
 ];

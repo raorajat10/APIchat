@@ -1,6 +1,7 @@
 import { one, q } from "@/db";
+import { dialerConfigured, dialerEventFor, pushOnce } from "./dialerLead";
 import { markNoWhatsapp } from "./failRules";
-import { Effect, FlowState, runFlow } from "./flow";
+import { Action, Effect, FlowState, classify, runFlow } from "./flow";
 import { COUNTED, REASONS, botGuard } from "./limits";
 import { Contact, logEvent, normalizeWaId, sendToContact } from "./messaging";
 import { noteRcsReply, rcsRef } from "./rcs";
@@ -107,8 +108,17 @@ async function handleMessage(m: WaMessage, profileName: string, later: Task[]): 
   const rcsCampaign = rcsRef(input.text);
   if (rcsCampaign) await noteRcsReply(contact.id, rcsCampaign);
 
+  // Interest goes to the telecaller's dialer, after the customer's reply (and
+  // after the HTTP response): `later` tasks never delay or break the chat.
+  const toDialer = (action: Action, effects: Effect[] = []) => {
+    if (!dialerConfigured() || contact.stage === "Opted out") return;
+    const d = dialerEventFor(action, input.text, effects);
+    if (d) later.push(() => pushOnce(contact.id, d.key, { mobile: waId, name: contact.profile_name || contact.name, event: d.event, ...(d.text ? { text: d.text } : {}) }));
+  };
+
   const cfg = await getFlowConfig();
   if (!cfg.enabled) {
+    toDialer(classify(cfg, null, input));
     await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
     return true;
   }
@@ -116,6 +126,8 @@ async function handleMessage(m: WaMessage, profileName: string, later: Task[]): 
   // Limits on the bot's paid messages are checked here, once, before the flow.
   const g = await botGuard(cfg, contact, input, m);
   if (g.action === "free_text") await q("UPDATE contacts SET needs_human = TRUE WHERE id = $1", [contact.id]);
+  // A booking finished in this message is pushed below, with its details.
+  if (g.action !== "step") toDialer(g.action);
   // A typed message stopped by a limit is ordinary chat for the team, not worth a note.
   const note = (reason: string) =>
     reason && g.action !== "free_text" ? logEvent(contact.id, "bot_limited", { button: input.text.slice(0, 80), reason, label: REASONS[reason] ?? reason }) : null;
@@ -133,6 +145,7 @@ async function handleMessage(m: WaMessage, profileName: string, later: Task[]): 
   }
 
   const result = runFlow(cfg, (contact.flow_state as FlowState) ?? null, input, new Date(), g.ctx);
+  if (g.action === "step") toDialer(g.action, result.effects);
   await q("UPDATE contacts SET flow_state = $2::jsonb WHERE id = $1", [contact.id, JSON.stringify(result.state)]);
   if (COUNTED.includes(g.action)) await q("INSERT INTO bot_actions (contact_id, action) VALUES ($1, $2)", [contact.id, g.action]);
   // The brochure counts as sent only when WhatsApp accepted it.

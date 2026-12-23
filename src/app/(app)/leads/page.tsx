@@ -10,11 +10,12 @@ export default function Leads() {
   const [optin, setOptin] = useState("");
   const [search, setSearch] = useState("");
   const [show, setShow] = useState(false);
+  const [dialer, setDialer] = useState(false);
   const { data: me } = useLoad<Me>("/api/me");
   const role = me?.user.role;
   const { data, reload } = useLoad<{ leads: Lead[]; total: number }>(`/api/leads?stage=${encodeURIComponent(stage)}&optin=${optin}&q=${encodeURIComponent(search)}`);
   return (
-    <Page title="Leads" sub={data ? `${data.leads.length} dikh rahi hain, total ${data.total}` : ""} actions={<>{role === "admin" || role === "manager" ? <a className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-medium hover:bg-canvas" href="/api/export?type=leads">Excel (CSV) download</a> : null}{role === "admin" ? <Button onClick={() => setShow(true)}>+ Leads import karein</Button> : null}</>}>
+    <Page title="Leads" sub={data ? `${data.leads.length} dikh rahi hain, total ${data.total}` : ""} actions={<>{role === "admin" || role === "manager" ? <a className="rounded-lg border border-line bg-white px-3 py-2 text-sm font-medium hover:bg-canvas" href="/api/export?type=leads">Excel (CSV) download</a> : null}{role === "admin" ? <Button kind="ghost" onClick={() => setDialer(true)}>Purani lead dialer mein</Button> : null}{role === "admin" ? <Button onClick={() => setShow(true)}>+ Leads import karein</Button> : null}</>}>
       <div className="mb-3 flex flex-wrap gap-2">
         <input className={inputCls + " max-w-xs"} placeholder="Naam, number ya area" value={search} onChange={(e) => setSearch(e.target.value)} />
         <select className={inputCls + " max-w-44"} value={stage} onChange={(e) => setStage(e.target.value)}><option value="">Sab stage</option>{(me?.stages ?? []).map((s) => <option key={s}>{s}</option>)}</select>
@@ -42,7 +43,50 @@ export default function Leads() {
         {data && !data.leads.length ? <p className="p-8 text-center text-sm text-mute">Koi lead nahi mili. Upar se import karein.</p> : null}
       </Card>
       {show ? <ImportModal onClose={() => setShow(false)} onDone={reload} /> : null}
+      {dialer ? <DialerModal onClose={() => setDialer(false)} /> : null}
     </Page>
+  );
+}
+
+type Old = { configured: boolean; total: number; leads: { id: number; mobile: string; name: string; stage: string; event: string; text: string }[] };
+const EVENT: Record<string, string> = { hot: "Call chahiye", visit: "Site visit", info: "Jaankari", text: "Message likha" };
+
+// WhatsApp leads since 9 Dec that never reached the dialer: list first, send only on the button.
+function DialerModal({ onClose }: { onClose: () => void }) {
+  const [list, setList] = useState<Old | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  async function run(send: boolean) {
+    setBusy(true);
+    setMsg("");
+    try {
+      if (send) {
+        const r = await api<{ sent: number; failed: number; left: number; error: string }>("/api/admin/dialer-backfill", { body: { send: true } });
+        setMsg(`${r.sent} bheji, ${r.failed} fail, ${r.left} baaki.${r.error ? " Error: " + r.error : r.left ? " Baaki ke liye dobara dabayein." : ""}`);
+      }
+      setList(await api<Old>("/api/admin/dialer-backfill", { body: { send: false } }));
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : String(e));
+    }
+    setBusy(false);
+  }
+  return (
+    <Modal title="Purani WhatsApp lead dialer mein" onClose={onClose}>
+      <div className="space-y-3 text-sm">
+        <p className="text-mute">9 Dec se jin customers ne WhatsApp par interest dikhaya aur jo Priyanshi ke dialer tak nahi pahunche. Pehle list dekhein; list dekhne se kuch nahi jata.</p>
+        <Button kind="ghost" onClick={() => run(false)} disabled={busy}>{busy ? "Ruko..." : "List dekhein"}</Button>
+        {list ? (
+          <>
+            <p><b>{list.total}</b> lead jayengi.{list.configured ? "" : " Dialer abhi juda nahi hai (Vercel mein DIALER_URL aur WA_LEAD_SECRET daalein)."}</p>
+            <div className="max-h-72 space-y-1 overflow-auto">
+              {list.leads.map((l) => <div key={l.id} className="rounded bg-canvas px-2 py-1"><b>{l.name || "-"}</b> · {phone(l.mobile)} · {l.stage} · {EVENT[l.event]}{l.text ? <span className="text-mute">: {l.text.slice(0, 100)}</span> : null}</div>)}
+            </div>
+            <Button onClick={() => run(true)} disabled={busy || !list.configured || !list.total}>{list.total} lead dialer mein bhejein</Button>
+          </>
+        ) : null}
+        <p>{msg}</p>
+      </div>
+    </Modal>
   );
 }
 
