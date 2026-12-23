@@ -1,5 +1,5 @@
 import { one } from "@/db";
-import { rcsConfigured } from "@/lib/rcs";
+import { getRcsSettings, rcsConfigured } from "@/lib/rcs";
 import { sheetsConfigured } from "@/lib/sheets";
 import { isDryRun } from "@/lib/whatsapp";
 
@@ -10,6 +10,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     await one("SELECT 1 AS ok");
+    const rcs = await getRcsSettings();
     return Response.json({
       ok: true,
       database: process.env.DATABASE_URL ? "postgres" : "local file",
@@ -18,6 +19,8 @@ export async function GET() {
       scheduler_secret: !!process.env.CRON_SECRET,
       webhook_secret: !!process.env.WHATSAPP_APP_SECRET,
       rcs_configured: rcsConfigured(),
+      // "Campaign ke saath RCS bhi bhejo" (off = only "Test bhejo" can send RCS).
+      rcs_with_campaigns: rcs.enabled,
     });
   } catch {
     return Response.json({ ok: false, database: "down" }, { status: 503 });

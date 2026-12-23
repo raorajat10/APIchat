@@ -1,9 +1,9 @@
 import { one, q } from "@/db";
+import { logEvent, normalizeWaId } from "./messaging";
 import { appUrl, getSetting } from "./settings";
 
-// RCS: a second channel next to WhatsApp. The RCS aggregator is not chosen
-// yet, so every provider sits behind RcsProvider; today only the dry-run one
-// exists (logs, sends nothing).
+// RCS: a second channel next to WhatsApp. Every provider sits behind
+// RcsProvider: Authkey (real) and the dry-run one (logs, sends nothing).
 //
 // WhatsApp must never notice RCS (owner's rule, 11 Dec 2026):
 // - RCS is OFF by default. campaignTick() and autoTick() do not read or call
@@ -33,7 +33,10 @@ export type RcsProviderName = "none" | "authkey";
 // Buttons are part of the template there, so the button rules use other templates:
 // templateNoWhatsApp (WhatsApp said 131026: no WhatsApp button) and
 // templateWebsiteFirst (A/B group B). Empty = the default one.
-export type RcsTemplate = { whatsappTemplate: string; rcsTemplateId: string; templateNoWhatsApp?: string; templateWebsiteFirst?: string; wideImageUrl: string; text: string };
+// name: our own label. whatsappTemplate empty = only for "Test bhejo".
+// approved: ticked by the admin once Authkey approved it; campaigns never use
+// a template without the tick.
+export type RcsTemplate = { name?: string; approved?: boolean; whatsappTemplate: string; rcsTemplateId: string; templateNoWhatsApp?: string; templateWebsiteFirst?: string; wideImageUrl: string; text: string };
 export type RcsSettings = {
   enabled: boolean;
   provider: RcsProviderName;
@@ -54,6 +57,8 @@ export type RcsSettings = {
   websiteUrl: string;
   abTest: boolean;
   templates: RcsTemplate[];
+  // Most campaign RCS per IST day (saves the Authkey balance).
+  dailyLimit: number;
   // When RCS was switched on or its mode changed (ISO time). Only WhatsApp
   // messages after this get RCS, so a change never mails earlier campaigns.
   since?: string;
@@ -71,7 +76,10 @@ export const DEFAULT_RCS: RcsSettings = {
   websiteUrl: "https://sarvatraenergy.com/",
   abTest: false,
   templates: [],
+  dailyLimit: 50,
 };
+// Authkey's price of one rich message, for the estimate on /rcs.
+export const RCS_RATE_RS = 0.35;
 
 export const RCS_LIMITS = { perTick: 20, tickMs: 5000, callMs: 4000, quietStartHour: 21, quietEndHour: 9, maxAgeHours: 48 };
 // Marks the evening auto campaign's recipients whose WhatsApp was switched off for RCS.
@@ -83,6 +91,8 @@ export async function getRcsSettings(): Promise<RcsSettings> {
 }
 
 export const rcsConfigured = () => !!(process.env.RCS_API_KEY && process.env.RCS_AGENT_ID);
+// Names (never values) of the RCS env variables that are not set.
+export const rcsMissingEnv = () => ["RCS_API_KEY", "RCS_AGENT_ID", "RCS_WEBHOOK_SECRET"].filter((k) => !process.env[k]);
 
 // Removes any secret from text that may end up in the database or a log.
 export function scrub(text: string, max = 300): string {
@@ -251,6 +261,112 @@ export function pickTemplate(t: RcsTemplate, o: { noWhatsapp?: boolean; group?: 
 export type RcsTickResult = { sent: number; failed: number; skipped: number; note?: string };
 
 const istHour = (now: Date) => new Date(now.getTime() + 19800000).getUTCHours();
+const quietHours = (now: Date) => istHour(now) >= RCS_LIMITS.quietStartHour || istHour(now) < RCS_LIMITS.quietEndHour;
+const IST_TODAY = "((now() AT TIME ZONE 'Asia/Kolkata')::date::timestamp AT TIME ZONE 'Asia/Kolkata')";
+const IST_MONTH = "(date_trunc('month', now() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata')";
+
+// Who never gets an RCS: STOP, wrong number, "अभी नहीं", and leads the
+// telecallers' sheets ruled out (DNC, not interested ...). null = may get one.
+export function rcsBlocked(c: { stage: string; sheet_status?: string; sheet_qualified?: boolean }): string | null {
+  if (["Opted out", "Wrong number", "Not now"].includes(c.stage)) return c.stage;
+  if (c.sheet_status && !c.sheet_qualified) return `Telecaller sheet: ${c.sheet_status}`;
+  return null;
+}
+
+// ---- Log, test message, status page -------------------------------------------
+
+type LogRow = { kind: "test" | "campaign"; provider: string; waId: string; templateId: string; recipientId?: number; res: RcsSendResult; by?: string };
+async function logRcs(r: LogRow): Promise<void> {
+  await q(
+    `INSERT INTO rcs_messages (kind, provider, wa_id, template_id, recipient_id, message_id, accepted, status, error, created_by, failed_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::boolean, $8, $9, $10, CASE WHEN $7::boolean THEN NULL ELSE now() END)`,
+    [r.kind, r.provider, r.waId, r.templateId, r.recipientId ?? null, r.res.ok ? r.res.id : null, r.res.ok, r.res.ok ? "sent" : "failed", r.res.ok ? "" : scrub(r.res.error), r.by ?? ""],
+  );
+}
+
+export type RcsTestResult = { provider: string; ok: boolean; id: string | null; error: string; raw: string; ms: number };
+
+// "Test bhejo": one message to one number. Goes through Authkey whenever its
+// keys are set, whatever provider is saved for campaigns, so campaigns can stay
+// off. A rule that forbids the message throws an Error with the reason.
+export async function sendRcsTest(o: { to: string; template: string; name?: string; by?: string }, now: Date = new Date()): Promise<RcsTestResult> {
+  const waId = normalizeWaId(o.to);
+  if (!/^91[6-9]\d{9}$/.test(waId)) throw new Error("10 ank ka Indian mobile number daalein.");
+  if (!o.template) throw new Error("Template ID daalein.");
+  if (quietHours(now)) throw new Error("Raat 9 se subah 9 tak RCS nahi jata. Subah 9 ke baad test karein.");
+  const c = await one<{ stage: string; sheet_status: string; sheet_qualified: boolean }>("SELECT stage, sheet_status, sheet_qualified FROM contacts WHERE wa_id = $1", [waId]);
+  const why = c && rcsBlocked(c);
+  if (why) throw new Error(`Is number ko RCS nahi ja sakta (${why}).`);
+  const s = await getRcsSettings();
+  const real = rcsConfigured();
+  const provider = testProvider ?? (real ? authkeyProvider : dryRunProvider);
+  const params: Record<string, string> = { name: o.name || "जी" };
+  if (s.trackingVar) params[s.trackingVar] = "R0";
+  const started = Date.now();
+  let res: RcsSendResult;
+  try {
+    res = await provider.send("+" + waId, { templateId: o.template, imageUrl: "", text: "", buttons: [], params });
+  } catch (e) {
+    res = { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  const ms = Date.now() - started;
+  const name = real ? "authkey" : "test mode";
+  // The message may already be out: a logging problem must not hide the answer.
+  await logRcs({ kind: "test", provider: name, waId, templateId: o.template, res, by: o.by }).catch((e) => console.error("rcs log failed:", scrub(String(e))));
+  await logEvent(null, "rcs_test", { provider: name, template: o.template, ok: res.ok, to: mask(waId) }, o.by).catch(() => null);
+  return { provider: name, ok: res.ok, id: res.ok ? res.id : null, error: res.ok ? "" : scrub(res.error, 2000), raw: scrub(res.raw ?? "", 2000), ms };
+}
+
+// Authkey's balance API answer is not documented: a field called balance /
+// credit is used, else the short raw text is shown. The key is in the URL, so
+// neither the URL nor an unscrubbed error may be logged or returned.
+let balanceCache: { at: number; value: string } | null = null;
+export async function authkeyBalance(fresh = false): Promise<string | null> {
+  if (!process.env.RCS_API_KEY) return null;
+  if (!fresh && balanceCache && Date.now() - balanceCache.at < 5 * 60000) return balanceCache.value;
+  try {
+    const res = await fetch(`https://console.authkey.io/restapi/getbalance.php?authkey=${encodeURIComponent(process.env.RCS_API_KEY)}`, { signal: AbortSignal.timeout(RCS_LIMITS.callMs) });
+    const text = (await res.text()).trim();
+    if (!res.ok || !text || /^\s*</.test(text)) return null;
+    let value = scrub(text, 120);
+    try {
+      value = scrub(findBalance(JSON.parse(text)) ?? text, 120);
+    } catch {
+      // not JSON: the plain text is the answer
+    }
+    balanceCache = { at: Date.now(), value };
+    return value;
+  } catch {
+    return null;
+  }
+}
+function findBalance(v: unknown, depth = 0): string | null {
+  if (typeof v === "number" && depth === 0) return String(v);
+  if (!v || typeof v !== "object" || depth > 4) return null;
+  for (const [k, x] of Object.entries(v)) if (/balance|credit/i.test(k) && (typeof x === "string" || typeof x === "number")) return String(x);
+  for (const x of Object.values(v)) {
+    const b = findBalance(x, depth + 1);
+    if (b) return b;
+  }
+  return null;
+}
+
+// What /rcs shows about the channel itself.
+export async function rcsStatus(fresh = false) {
+  const [balance, counts, lastHook, messages, replies, hooks] = await Promise.all([
+    authkeyBalance(fresh),
+    one<{ today: number; month: number }>(
+      `SELECT count(*) FILTER (WHERE created_at >= ${IST_TODAY})::int AS today, count(*)::int AS month
+       FROM rcs_messages WHERE accepted AND provider = 'authkey' AND created_at >= ${IST_MONTH}`,
+    ),
+    one<{ at: string }>("SELECT max(created_at) AS at FROM rcs_webhook_calls"),
+    q("SELECT id, kind, provider, wa_id, template_id, message_id, status, error, created_at, delivered_at, read_at, failed_at FROM rcs_messages ORDER BY id DESC LIMIT 20"),
+    q("SELECT id, wa_id, body, created_at FROM rcs_replies ORDER BY id DESC LIMIT 20"),
+    q("SELECT id, method, raw, result, created_at FROM rcs_webhook_calls ORDER BY id DESC LIMIT 10"),
+  ]);
+  return { configured: rcsConfigured(), missing: rcsMissingEnv(), balance, today: counts?.today ?? 0, month: counts?.month ?? 0, rate: RCS_RATE_RS, lastWebhook: lastHook?.at ?? null, messages, replies, hooks };
+}
+
 const isNotOnWhatsapp = (...errs: (string | null | undefined)[]) => errs.some((e) => /^\s*131026\b/.test(e ?? ""));
 
 // Never throws: an RCS problem must not fail the cron route or WhatsApp.
@@ -267,13 +383,17 @@ export async function rcsTick(now: Date = new Date()): Promise<RcsTickResult> {
   const out: RcsTickResult = { sent: 0, failed: 0, skipped: 0 };
   const s = await getRcsSettings();
   if (!s.enabled) return { ...out, note: "off" };
-  const h = istHour(now);
-  if (h >= RCS_LIMITS.quietStartHour || h < RCS_LIMITS.quietEndHour) return { ...out, note: "quiet hours" };
+  if (quietHours(now)) return { ...out, note: "quiet hours" };
   const started = Date.now();
   const left = () => RCS_LIMITS.tickMs - (Date.now() - started);
 
   // A tick that died half-way leaves rows 'queued'; free them after 10 minutes.
   await q("UPDATE campaign_recipients SET rcs_status = NULL, rcs_claimed_at = NULL WHERE rcs_status = 'queued' AND rcs_claimed_at < now() - interval '10 minutes'");
+
+  // Counted from rcs_messages, so deleting a campaign does not reset it.
+  const used = await one<{ n: number }>(`SELECT count(*)::int AS n FROM rcs_messages WHERE kind = 'campaign' AND accepted AND created_at >= ${IST_TODAY}`);
+  const budget = Math.min(RCS_LIMITS.perTick, s.dailyLimit - (used?.n ?? 0));
+  if (budget <= 0) return { ...out, note: "daily limit" };
 
   // Which recipients get RCS. Only campaigns with RCS ticked (or the auto
   // campaign when its tick is on), only after WhatsApp was tried, and only
@@ -292,7 +412,7 @@ export async function rcsTick(now: Date = new Date()): Promise<RcsTickResult> {
        SELECT r.id FROM campaign_recipients r JOIN campaigns ca ON ca.id = r.campaign_id
        WHERE r.rcs_status IS NULL AND ${who}
          AND COALESCE(r.sent_at, ca.created_at) > GREATEST(now() - ($2 || ' hours')::interval, $3::timestamptz)
-       ORDER BY r.id LIMIT ${RCS_LIMITS.perTick} FOR UPDATE OF r SKIP LOCKED
+       ORDER BY r.id LIMIT ${budget} FOR UPDATE OF r SKIP LOCKED
      ) RETURNING id, campaign_id, contact_id`,
     params,
   );
@@ -318,8 +438,8 @@ export async function rcsTick(now: Date = new Date()): Promise<RcsTickResult> {
       break;
     }
     try {
-      const d = await one<{ wa_id: string; name: string; profile_name: string; stage: string; template_name: string; error: string; wa_error: string | null; today: number }>(
-        `SELECT c.wa_id, c.name, c.profile_name, c.stage, ca.template_name, r.error, m.error AS wa_error,
+      const d = await one<{ wa_id: string; name: string; profile_name: string; stage: string; sheet_status: string; sheet_qualified: boolean; template_name: string; error: string; wa_error: string | null; today: number }>(
+        `SELECT c.wa_id, c.name, c.profile_name, c.stage, c.sheet_status, c.sheet_qualified, ca.template_name, r.error, m.error AS wa_error,
            (SELECT count(*)::int FROM campaign_recipients x WHERE x.contact_id = c.id AND x.rcs_sent_at IS NOT NULL
               AND x.rcs_sent_at >= ((now() AT TIME ZONE 'Asia/Kolkata')::date::timestamp AT TIME ZONE 'Asia/Kolkata')) AS today
          FROM campaign_recipients r JOIN contacts c ON c.id = r.contact_id JOIN campaigns ca ON ca.id = r.campaign_id
@@ -335,13 +455,18 @@ export async function rcsTick(now: Date = new Date()): Promise<RcsTickResult> {
         await finish(r.id, "skipped", why);
         out.skipped++;
       };
-      if (d.stage === "Opted out" || d.stage === "Wrong number") {
-        await skip(d.stage);
+      const blocked = rcsBlocked(d);
+      if (blocked) {
+        await skip(blocked);
         continue;
       }
       const tpl = templates.get(d.template_name);
       if (!tpl || !tpl.rcsTemplateId) {
         await skip("Is WhatsApp template ki RCS jodi nahi bani");
+        continue;
+      }
+      if (!tpl.approved) {
+        await skip("RCS template abhi approved nahi (RCS page par tick nahi)");
         continue;
       }
       if (d.today >= 1) {
@@ -374,6 +499,7 @@ export async function rcsTick(now: Date = new Date()): Promise<RcsTickResult> {
       }
       if (res.ok) {
         await finish(r.id, "sent", "", { sent: true, messageId: res.id, group });
+        await logRcs({ kind: "campaign", provider: s.provider === "authkey" ? "authkey" : "test mode", waId: d.wa_id, templateId: msg.templateId, recipientId: r.id, res }).catch((e) => console.error("rcs log failed:", scrub(String(e))));
         out.sent++;
       } else {
         await finish(r.id, "failed", res.error || "RCS send failed", { group });

@@ -224,4 +224,48 @@ ALTER TABLE contacts ADD COLUMN IF NOT EXISTS no_whatsapp_at TIMESTAMPTZ;
 ALTER TABLE auto_runs ADD COLUMN IF NOT EXISTS stats JSONB;
 `,
   },
+  {
+    // RCS log: every RCS the provider was asked to send from "Test bhejo" and
+    // every accepted campaign one (cost, daily limit; survives deleting a
+    // campaign), customers' RCS replies, and the last raw webhook calls.
+    id: 10,
+    sql: `
+CREATE TABLE IF NOT EXISTS rcs_messages (
+  id SERIAL PRIMARY KEY,
+  kind TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT '',
+  wa_id TEXT NOT NULL,
+  template_id TEXT NOT NULL DEFAULT '',
+  recipient_id INTEGER,
+  message_id TEXT,
+  accepted BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL,
+  error TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  delivered_at TIMESTAMPTZ,
+  read_at TIMESTAMPTZ,
+  failed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS rcs_messages_msg_idx ON rcs_messages (message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS rcs_messages_wa_idx ON rcs_messages (wa_id, created_at);
+CREATE INDEX IF NOT EXISTS rcs_messages_created_idx ON rcs_messages (created_at);
+CREATE TABLE IF NOT EXISTS rcs_replies (
+  id SERIAL PRIMARY KEY,
+  wa_id TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS rcs_webhook_calls (
+  id SERIAL PRIMARY KEY,
+  method TEXT NOT NULL,
+  raw TEXT NOT NULL DEFAULT '',
+  result TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE rcs_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rcs_replies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rcs_webhook_calls ENABLE ROW LEVEL SECURITY;
+`,
+  },
 ];

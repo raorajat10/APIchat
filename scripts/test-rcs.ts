@@ -9,7 +9,7 @@ import { MIGRATIONS } from "../src/db/migrations";
 import { autoTick, getAutoSettings } from "../src/lib/autoCampaign";
 import { addRecipients, campaignTick } from "../src/lib/campaigns";
 import { handleWebhook } from "../src/lib/inbound";
-import { DEFAULT_RCS, EVENING_OFF, RcsMessage, RcsProvider, RcsSettings, rcsTickSafe, setRcsProviderForTests } from "../src/lib/rcs";
+import { DEFAULT_RCS, EVENING_OFF, RcsMessage, RcsProvider, RcsSettings, authkeyBalance, rcsStatus, rcsTickSafe, sendRcsTest, setRcsProviderForTests } from "../src/lib/rcs";
 import { setSetting } from "../src/lib/settings";
 import { POST as rcsWebhook } from "../src/app/api/webhooks/rcs/route";
 
@@ -22,7 +22,7 @@ const check = (name: string, ok: boolean, got?: unknown) => {
 };
 const n = async (sql: string, p: unknown[] = []) => (await one<{ n: number }>(sql, p))!.n;
 
-const TPL = { whatsappTemplate: "test_tpl", rcsTemplateId: "rcs_test", wideImageUrl: "/wa_wide_zero_investment.jpg", text: "Namaste {name} ji" };
+const TPL = { approved: true, whatsappTemplate: "test_tpl", rcsTemplateId: "rcs_test", wideImageUrl: "/wa_wide_zero_investment.jpg", text: "Namaste {name} ji" };
 // Like the RCS page: every save that turns RCS on or changes the mode sets `since`.
 const rcs = (over: Partial<RcsSettings>) => setSetting("rcs", { ...DEFAULT_RCS, callNumber: "+918233555060", templates: [TPL], since: new Date().toISOString(), ...over });
 
@@ -78,7 +78,7 @@ async function waScenario(tag: string) {
 
 async function main() {
   // The new migration can run again without harm.
-  const m8 = MIGRATIONS.find((m) => m.id === 8)!;
+  const m8 = { sql: MIGRATIONS.filter((m) => m.id === 8 || m.id === 10).map((m) => m.sql).join("\n") };
   let rerun = true;
   try {
     for (const stmt of m8.sql.split(";").map((s) => s.trim()).filter(Boolean)) await q(stmt);
@@ -86,7 +86,7 @@ async function main() {
     rerun = false;
     console.error(e);
   }
-  check("migration 8 is safe to run twice", rerun);
+  check("migrations 8 and 10 are safe to run twice", rerun);
 
   // 1. RCS off (the default): WhatsApp as always, no RCS row at all.
   const off = await waScenario("off");
@@ -311,6 +311,73 @@ async function main() {
   // 13. Switching RCS off again: nothing more goes.
   await rcs({ enabled: false });
   check("switched off again: tick says off", (await rcsTickSafe(NOON)).note === "off");
+
+  // 14. "Test bhejo" while campaigns are off; status by webhook; replies.
+  check("default: RCS with campaigns is off, 50 a day", DEFAULT_RCS.enabled === false && DEFAULT_RCS.auto === false && DEFAULT_RCS.dailyLimit === 50);
+  setRcsProviderForTests(capture);
+  outbox = [];
+  const wamsg = await n("SELECT count(*)::int AS n FROM messages");
+  const refused = async (f: Promise<unknown>) => f.then(() => "", (e: Error) => e.message);
+  const tNo = "9876500001";
+  const tr = await sendRcsTest({ to: tNo, template: "T1", by: "Admin" }, NOON);
+  const tRow = () => one<{ id: number; status: string; delivered_at: unknown; read_at: unknown; kind: string }>("SELECT id, status, delivered_at, read_at, kind FROM rcs_messages WHERE wa_id = $1 ORDER BY id DESC LIMIT 1", ["91" + tNo]);
+  check("test: one message, logged, RCS still off", tr.ok && outbox.length === 1 && outbox[0].to === "+91" + tNo && (await tRow())?.status === "sent" && (await tRow())?.kind === "test", tr);
+  check("test: no WhatsApp message row", (await n("SELECT count(*)::int AS n FROM messages")) === wamsg);
+  check("test: refused at night, for a bad number", /Raat/.test(await refused(sendRcsTest({ to: tNo, template: "T1" }, NIGHT))) && /10 ank/.test(await refused(sendRcsTest({ to: "12345", template: "T1" }, NOON))));
+  for (const [i, stage] of ["Opted out", "Wrong number", "Not now"].entries()) {
+    await q("INSERT INTO contacts (wa_id, stage) VALUES ($1, $2)", ["91987650001" + i, stage]);
+    check("test: refused for " + stage, (await refused(sendRcsTest({ to: "987650001" + i, template: "T1" }, NOON))).includes(stage));
+  }
+  await q("INSERT INTO contacts (wa_id, stage, sheet_status) VALUES ('919876500019', 'New', 'DNC')");
+  check("test: refused for DNC in the telecaller sheet", (await refused(sendRcsTest({ to: "9876500019", template: "T1" }, NOON))).includes("DNC"));
+  check("refused tests sent nothing", outbox.length === 1);
+  const post = (body: unknown) => rcsWebhook(new Request("http://x/api/webhooks/rcs?token=hook-secret", { method: "POST", body: JSON.stringify(body) }));
+  await get(`token=hook-secret&Mobile=${tNo}&Status=Submitted&Message=Submitted%20ok&Log%20ID=zz`);
+  check("webhook 'Submitted' is neither a status nor a reply", (await tRow())?.status === "sent" && (await n("SELECT count(*)::int AS n FROM rcs_replies")) === 0);
+  await post({ data: [{ Mobile: tNo, Status: "Read", "Log ID": tr.id }] });
+  await post({ Mobile: tNo, Status: "Delivered", "Log ID": tr.id });
+  const read = await tRow();
+  check("webhook: read stays read after a late 'delivered', both times filled", read?.status === "read" && !!read.delivered_at && !!read.read_at, read);
+  await q("INSERT INTO contacts (wa_id, stage) VALUES ($1, 'Qualified')", ["91" + tNo]);
+  await post({ from: "91" + tNo, message: { text: "Kitna kharcha hoga?" } });
+  await post({ from: "91" + tNo, text: "STOP" });
+  check("webhook: customer's replies saved", (await q<{ body: string }>("SELECT body FROM rcs_replies ORDER BY id")).map((x) => x.body).join("|") === "Kitna kharcha hoga?|STOP");
+  check("RCS STOP: contact opted out", (await one<{ stage: string }>("SELECT stage FROM contacts WHERE wa_id = $1", ["91" + tNo]))?.stage === "Opted out");
+  const raws = (await q<{ raw: string }>("SELECT raw FROM rcs_webhook_calls")).map((x) => x.raw).join();
+  check("webhook: raw calls kept without the token", raws.includes("Kitna") && !raws.includes("hook-secret"));
+
+  // 15. Campaign guards: daily limit, unapproved template, "अभी नहीं", DNC.
+  await q("DELETE FROM rcs_messages");
+  await rcs({ enabled: true, mode: "both", dailyLimit: 3 });
+  outbox = [];
+  await leads("cap", 5);
+  const cap = await campaign("cap", { rcs: true });
+  await campaignTick(NOON);
+  await rcsTickSafe(NOON);
+  await q("DELETE FROM campaign_recipients WHERE campaign_id = $1 AND rcs_status = 'sent'", [cap]);
+  const second = await rcsTickSafe(NOON);
+  check("daily limit 3 of 5, also after the rows are deleted", outbox.length === 3 && second.note === "daily limit", { sent: outbox.length, second });
+  await rcs({ enabled: true, mode: "both", since: "2020-01-01T00:00:00Z", templates: [{ ...TPL, approved: false }] });
+  outbox = [];
+  await rcsTickSafe(NOON);
+  check("template without the approved tick: nothing sent", outbox.length === 0 && (await rcsRows(cap)).length === 2 && (await rcsRows(cap)).every((x) => x.rcs_status === "skipped"), await rcsRows(cap));
+  await rcs({ enabled: true, mode: "both" });
+  const no = await leads("nn", 2);
+  const nn = await campaign("nn", { rcs: true });
+  await campaignTick(NOON);
+  await q("UPDATE contacts SET stage = 'Not now' WHERE id = $1", [no[0]]);
+  await q("UPDATE contacts SET sheet_status = 'DNC' WHERE id = $1", [no[1]]);
+  await rcsTickSafe(NOON);
+  check("'अभी नहीं' and DNC: no RCS", outbox.length === 0 && (await rcsRows(nn)).every((x) => x.rcs_status === "skipped"), await rcsRows(nn));
+
+  // 16. Balance: read from the answer; never the key.
+  globalThis.fetch = (async () => new Response(JSON.stringify({ status: "ok", data: { Balance: "99.65" }, authkey: "test-secret-key-123" }))) as typeof fetch;
+  check("balance read", (await authkeyBalance(true)) === "99.65");
+  globalThis.fetch = (async () => new Response("key test-secret-key-123 ok")) as typeof fetch;
+  check("balance in an unknown shape: key hidden", (await authkeyBalance(true)) === "key *** ok");
+  globalThis.fetch = realFetch;
+  const page = await rcsStatus();
+  check("status page has no secret", page.configured && !/test-secret-key-123|hook-secret|bot-42/.test(JSON.stringify(page)));
 
   setRcsProviderForTests(null);
   console.log(fails.length ? `RESULT: FAIL (${fails.join(", ")})` : "RESULT: PASS");

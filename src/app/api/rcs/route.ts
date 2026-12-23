@@ -5,15 +5,15 @@ import { logEvent } from "@/lib/messaging";
 import { RcsMode, RcsSettings, getRcsSettings, rcsConfigured } from "@/lib/rcs";
 import { appUrl, getSetting, setSetting } from "@/lib/settings";
 
-// RCS settings (manager and admin). Secrets are never here: only whether the
+// RCS settings: manager and admin may look, only the admin changes them (they cost money). Secrets are never here: only whether the
 // env has them (configured: true / false).
-export const GET = route(async () => {
+export const GET = route(async ({ user }) => {
   const settings = await getRcsSettings();
   // WhatsApp templates that may need an RCS partner: the auto campaign's and recent campaigns'.
   const auto = await getAutoSettings();
   const recent = await q<{ name: string }>("SELECT DISTINCT template_name AS name FROM campaigns WHERE created_at > now() - interval '60 days' ORDER BY 1");
   const whatsappTemplates = [...new Set([...auto.templates.map((t) => t.name), ...recent.map((r) => r.name)])].filter(Boolean);
-  return { settings, whatsappTemplates, configured: rcsConfigured(), appUrl: appUrl() };
+  return { settings, whatsappTemplates, configured: rcsConfigured(), appUrl: appUrl(), admin: user.role === "admin" };
 }, "admin", { manager: true });
 
 const https = (v: string) => /^https:\/\/\S+$/.test(v);
@@ -55,10 +55,17 @@ export const PUT = route(async ({ body, user }) => {
     if (v && !/^\+?\d{10,15}$/.test(v)) throw new ApiError(400, "Call number sahi nahi hai (jaise +918233555060).");
     next.callNumber = v;
   }
+  if ("dailyLimit" in body) {
+    const n = Number(body.dailyLimit);
+    if (!Number.isInteger(n) || n < 0 || n > 5000) throw new ApiError(400, "Roz ki seema 0 se 5000 ke beech honi chahiye.");
+    next.dailyLimit = n;
+  }
   if ("templates" in body) {
     const list = Array.isArray(body.templates) ? (body.templates as Record<string, unknown>[]) : [];
     next.templates = list
       .map((t) => ({
+        name: str(t.name, 80),
+        approved: t.approved === true,
         whatsappTemplate: str(t.whatsappTemplate, 120).toLowerCase(),
         rcsTemplateId: str(t.rcsTemplateId, 120),
         templateNoWhatsApp: str(t.templateNoWhatsApp, 120),
@@ -66,10 +73,13 @@ export const PUT = route(async ({ body, user }) => {
         wideImageUrl: str(t.wideImageUrl, 500),
         text: str(t.text, 1000),
       }))
-      .filter((t) => t.whatsappTemplate)
+      .filter((t) => t.rcsTemplateId)
       .slice(0, 50);
+    const paired = next.templates.map((t) => t.whatsappTemplate).filter(Boolean);
+    const twice = paired.find((n, i) => paired.indexOf(n) !== i);
+    if (twice) throw new ApiError(400, `WhatsApp template ${twice} ki do jodi hain. Ek hi rakhein.`);
     for (const t of next.templates) {
-      if (!/^[a-z0-9_]+$/.test(t.whatsappTemplate)) throw new ApiError(400, `WhatsApp template ka naam galat hai: ${t.whatsappTemplate}`);
+      if (t.whatsappTemplate && !/^[a-z0-9_]+$/.test(t.whatsappTemplate)) throw new ApiError(400, `WhatsApp template ka naam galat hai: ${t.whatsappTemplate}`);
       if (t.wideImageUrl && !https(t.wideImageUrl) && !/^\/\S+$/.test(t.wideImageUrl)) throw new ApiError(400, `${t.whatsappTemplate}: image ka link https:// ya /file.jpg hona chahiye.`);
     }
   }
@@ -82,4 +92,4 @@ export const PUT = route(async ({ body, user }) => {
   if (!!autoSaved.rcsEveningOnly !== eveningOnly) await setSetting("auto_campaign", { ...autoSaved, rcsEveningOnly: eveningOnly });
   await logEvent(null, "rcs_settings", { enabled: next.enabled, mode: next.mode, auto: next.auto, eveningWhatsappOff: next.eveningWhatsappOff, abTest: next.abTest }, user.name);
   return { settings: next };
-}, "admin", { manager: true });
+}, "admin");

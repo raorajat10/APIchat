@@ -38,7 +38,7 @@ export type Action =
   | "stop" | "start" | "visit_start" | "booking_reminder" | "reschedule" | "callback"
   | "brochure" | "brochure_reminder" | "info:subsidy" | "info:loan" | "info:savings" | "not_now" | "step" | "free_text";
 
-const STOP_WORDS = ["stop", "unsubscribe", "बंद", "बंद करो", "बंद करें"];
+export const STOP_WORDS = ["stop", "unsubscribe", "बंद", "बंद करो", "बंद करें"];
 type Entry = "stop" | "start" | "visit" | "reschedule" | "callback" | "info_menu" | "info:subsidy" | "info:loan" | "info:savings" | "not_now";
 
 function entryOf(cfg: FlowConfig, input: Inbound): Entry | null {
