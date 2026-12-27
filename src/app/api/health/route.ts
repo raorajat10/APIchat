@@ -14,7 +14,7 @@ export async function GET() {
     const rcs = await getRcsSettings();
     return Response.json({
       ok: true,
-      database: process.env.DATABASE_URL ? "postgres" : "local file",
+      database: process.env.SUPABASE_DB_URL || process.env.DATABASE_URL ? "postgres" : "local file",
       whatsapp: isDryRun() ? "test mode" : "live",
       sheet: sheetsConfigured(),
       scheduler_secret: !!process.env.CRON_SECRET,

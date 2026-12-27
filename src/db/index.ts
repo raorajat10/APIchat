@@ -11,7 +11,9 @@ export interface Db {
 type G = typeof globalThis & { __sarvatraDb?: Promise<Db> };
 
 async function create(): Promise<Db> {
-  const url = process.env.DATABASE_URL;
+  // SUPABASE_DB_URL wins: on Vercel DATABASE_URL is owned by the Neon integration
+  // and cannot be edited there.
+  const url = process.env.SUPABASE_DB_URL?.trim() || process.env.DATABASE_URL;
   let db: Db;
   if (url) {
     const { Pool } = await import("pg");
@@ -53,7 +55,7 @@ async function create(): Promise<Db> {
     // PGlite keeps data in a local folder. On a serverless host that folder is
     // wiped on every deploy, so production must use a real Postgres.
     if (process.env.NODE_ENV === "production" && process.env.VERCEL) {
-      throw new Error("DATABASE_URL is required in production (Neon / Supabase Postgres).");
+      throw new Error("SUPABASE_DB_URL or DATABASE_URL is required in production (Supabase / Neon Postgres).");
     }
     const { PGlite } = await import("@electric-sql/pglite");
     const dir = process.env.PGLITE_DIR;
