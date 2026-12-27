@@ -1,5 +1,5 @@
 import { one, q } from "@/db";
-import { AdsReport, adsReport, orderKw, pipelineKw } from "./ads";
+import { AdsReport, adsReport, orderDate, orderKw } from "./ads";
 import { AdsMoney, adsMoney } from "./adsMoney";
 import { CallRow, FvRow, parseCalling, parseFieldVisits } from "./review";
 import { istMidnight, metaSpend } from "./billing";
@@ -81,7 +81,7 @@ export type TelecallerReport = {
   followupsDue: number; adToday: number; adPending: number; meetingsToday: number; lastCall: string;
   days: { date: string; dials: number; connected: number; meetings: number }[]; // last 30 days, oldest first
 };
-export type SalesPerson = { name: string; visits: number; visitTarget: number; orders: number; orderTarget: number; kw: number; quotes: number; advance: number };
+export type SalesPerson = { name: string; visits: number; visitTarget: number; orders: number; orderTarget: number; kw: number; noKw: number; quotes: number; advance: number };
 export type SalesDay = { date: string; visits: number; quotes: number; orders: number; advance: number };
 export type Visit = { date: string; by: string; customer: string; area: string; source: string; result: string; kw: number; quote: number };
 export type Deal = { next: string; by: string; customer: string; area: string; kw: number; quote: number; step: string; overdue: boolean };
@@ -178,7 +178,7 @@ export function salesReport(fv: string[][], pl: string[][], today: string): NonN
     const k = n || "—";
     if (!people.has(k.toLowerCase())) {
       const tg = targets.get(k.toLowerCase());
-      people.set(k.toLowerCase(), { name: k, visits: 0, visitTarget: tg?.visit ?? 0, orders: 0, orderTarget: tg?.order ?? 0, kw: 0, quotes: 0, advance: 0 });
+      people.set(k.toLowerCase(), { name: k, visits: 0, visitTarget: tg?.visit ?? 0, orders: 0, orderTarget: tg?.order ?? 0, kw: 0, noKw: 0, quotes: 0, advance: 0 });
     }
     return people.get(k.toLowerCase())!;
   };
@@ -191,19 +191,31 @@ export function salesReport(fv: string[][], pl: string[][], today: string): NonN
     daily.set(d, { date: d, visits: 0, quotes: 0, orders: 0, advance: 0 });
   }
   if (t) {
-    const c = { date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), area: t.col(/^area/i), src: t.col(/lead source/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), quote: t.col(/quote value/i), adv: t.col(/advance/i), mobile: t.col(/^mobile/i), next: t.col(/next step/i), remarks: t.col(/^remarks?/i) };
-    const plKw = pipelineKw(pl);
+    const c = { date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), area: t.col(/^area/i), src: t.col(/lead source/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), quote: t.col(/quote value/i), adv: t.col(/advance/i), remarks: t.col(/^remarks?/i) };
     for (const row of t.data) {
       const date = day(t.get(row, c.date));
       const cust = t.get(row, c.cust);
-      if (!date || !cust) continue;
-      const v: Visit = { date, by: t.get(row, c.by), customer: cust, area: t.get(row, c.area), source: t.get(row, c.src), result: t.get(row, c.res), kw: orderKw(t.get(row, c.kw), t.get(row, c.mobile), [t.get(row, c.next), t.get(row, c.res), t.get(row, c.remarks)], plKw), quote: num(t.get(row, c.quote)) };
+      if (!cust) continue;
+      const v: Visit = { date: date ?? "", by: t.get(row, c.by), customer: cust, area: t.get(row, c.area), source: t.get(row, c.src), result: t.get(row, c.res), kw: orderKw(t.get(row, c.kw)), quote: num(t.get(row, c.quote)) };
+      // Orders count on their order date (Remarks), everything else on the Visit Date.
+      const on = /order/i.test(v.result) ? orderDate(t.get(row, c.remarks), date) : null;
+      if (on) {
+        const od = daily.get(on);
+        if (od) od.orders++;
+        if (on.slice(0, 7) === month) {
+          const p = person(v.by);
+          p.orders++;
+          p.kw += v.kw;
+          if (!v.kw) p.noKw++;
+          monthOrders.push({ ...v, date: on });
+        }
+      }
+      if (!date) continue;
       const noShow = /no.?show|cancel/i.test(v.result);
       const dd = daily.get(date);
       if (dd) {
         if (v.result && !noShow) dd.visits++;
         if (/quotation|thinking|order/i.test(v.result)) dd.quotes++;
-        if (/order/i.test(v.result)) dd.orders++;
         dd.advance += num(t.get(row, c.adv));
       }
       if (date === today) todayVisits.push(v);
@@ -212,11 +224,6 @@ export function salesReport(fv: string[][], pl: string[][], today: string): NonN
       const p = person(v.by);
       if (v.result && !noShow) p.visits++;
       if (/quotation|thinking|order/i.test(v.result)) p.quotes++;
-      if (/order/i.test(v.result)) {
-        p.orders++;
-        p.kw += v.kw;
-        monthOrders.push(v);
-      }
       const adv = num(t.get(row, c.adv));
       p.advance += adv;
       advanceMonth += adv;
@@ -240,7 +247,7 @@ export function salesReport(fv: string[][], pl: string[][], today: string): NonN
     if (!pipeline.open) pipeline.open = deals.length;
     if (!pipeline.value) pipeline.value = deals.reduce((a, d) => a + d.quote, 0);
   }
-  return { ok: true, people: [...people.values()].filter((x) => x.name !== "—" || x.visits), todayVisits, resultPending: resultPending.sort((a, b) => a.date.localeCompare(b.date)), monthOrders, advanceMonth, quoteMonth, daily: [...daily.values()], pipeline };
+  return { ok: true, people: [...people.values()].filter((x) => x.name !== "—" || x.visits || x.orders), todayVisits, resultPending: resultPending.sort((a, b) => a.date.localeCompare(b.date)), monthOrders: monthOrders.sort((a, b) => a.date.localeCompare(b.date)), advanceMonth, quoteMonth, daily: [...daily.values()], pipeline };
 }
 
 // ---------- money: Loan Manager EMIs ----------
@@ -492,13 +499,12 @@ async function build(): Promise<DirectorReport> {
   );
 
   let sales: DirectorReport["sales"] = null;
-  let fieldVisits: string[][] = [], tusharLeads: string[][] = [], pipeline: string[][] = [];
+  let fieldVisits: string[][] = [], tusharLeads: string[][] = [];
   if (cfg.salesSheet && canRead) {
     const res = await read("Tushar ki Sales sheet", cfg.salesSheet, ["Field Visits", "Pipeline", "Website Leads"]);
     if (res.ok) {
       fieldVisits = res.tabs["Field Visits"];
       tusharLeads = res.tabs["Website Leads"] ?? [];
-      pipeline = res.tabs["Pipeline"] ?? [];
       sales = salesReport(fieldVisits, res.tabs["Pipeline"], today);
     }
     else setup.push(shareHint("Tushar ki TL sales sheet", res.error));
@@ -519,7 +525,7 @@ async function build(): Promise<DirectorReport> {
       const spend = res.tabs["Ad Spend"];
       adsMoneyR = adsMoney(res.tabs["Ads Ledger"] ?? [], res.tabs["Ads Changes Log"] ?? [], today);
       ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], leadOwners: ["", ...tabNames], calling: [...callingTabs, tusharLeads], callingNames: [...tabNames, SALES_TL],
-        callingLeadTabs: tusharLeads.length ? [{ rows: tusharLeads, owner: SALES_TL }] : [], fieldVisits, pipeline, spend: spend.length ? spend : null }, today);
+        callingLeadTabs: tusharLeads.length ? [{ rows: tusharLeads, owner: SALES_TL }] : [], fieldVisits, spend: spend.length ? spend : null }, today);
     } else setup.push(shareHint("Website Leads (ads) sheet", res.error));
   }
 
@@ -552,7 +558,7 @@ export async function getReviewData(): Promise<ReviewData> {
     cfg.salesSheet ? readTabsCached(cfg.salesSheet, ["Field Visits", "Pipeline", "Website Leads"]) : Promise.resolve({ ok: false as const, error: "Sales sheet set nahi" }),
     ...cfg.telecallers.map((tc) => readTabsCached(tc.id, ["Meri Calling", "Website Leads"])),
   ]);
-  const fv = sales.ok ? parseFieldVisits(sales.tabs["Field Visits"] ?? [], pipelineKw(sales.tabs["Pipeline"] ?? [])) : [];
+  const fv = sales.ok ? parseFieldVisits(sales.tabs["Field Visits"] ?? []) : [];
   return {
     today, fv, ...(sales.ok ? {} : { fvError: sheetErrorHint("Tushar ki TL sales sheet", sales.error) }),
     calling: cfg.telecallers.map((tc, i) => {

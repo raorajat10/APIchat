@@ -111,7 +111,7 @@ function TlScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
               <td className="pr-3"><Num n={s.held} onClick={fv(`${s.source}: meeting hui`, `src:${s.source}:held`)} /></td>
               <td className="pr-3"><Num n={s.order} onClick={fv(`${s.source}: order`, `src:${s.source}:order`)} /></td>
               <td className="pr-3 tabular-nums">{pc(s.closePct)}</td>
-              <td className="pr-3 tabular-nums">{s.kw ? +s.kw.toFixed(2) : "—"}</td>
+              <td className="pr-3 tabular-nums">{s.kw ? +s.kw.toFixed(2) : s.noKw ? "" : "—"}{s.noKw ? <span className="text-accent"> {s.noKw} kW khaali</span> : null}</td>
               <td className="tabular-nums">{s.quote ? inr(s.quote) : "—"}</td>
             </tr>
           ))}
@@ -266,7 +266,7 @@ function FvTable({ rows, today, empty = "Koi row nahi." }: { rows: FvRow[]; toda
                 <td className="whitespace-nowrap py-2 pr-3 tabular-nums">{dm(r.date)}</td>
                 <td className="pr-3"><div className="font-medium">{r.customer || "—"}</div><div className="text-xs text-mute">{[r.leadId, r.mobile, r.area].filter(Boolean).join(" · ")}</div></td>
                 <td className="whitespace-nowrap pr-3">{r.source}</td>
-                <td className="pr-3 tabular-nums">{r.kw || "—"}</td>
+                <td className="pr-3 tabular-nums">{r.kw || (r.bucket === "order" ? <span className="text-accent">khaali</span> : "—")}</td>
                 <td className="whitespace-nowrap pr-3 tabular-nums">{r.quote ? inr(r.quote) : "—"}</td>
                 <td className={`whitespace-nowrap pr-3 ${r.bucket === "order" ? "text-emerald-700" : r.bucket === "blank" ? "text-accent" : ""}`}>{r.result || "khaali"}</td>
                 <td className="min-w-[200px] max-w-[320px] whitespace-pre-wrap break-words pr-3">{r.nextStep || <span className="text-mute">—</span>}</td>

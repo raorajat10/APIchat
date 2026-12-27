@@ -1,5 +1,5 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
-import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, arrivalFromRemarks, costPer, kwFromText, leadMobile, orderKw, pipelineKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
+import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, arrivalFromRemarks, costPer, leadMobile, orderDate, orderKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
 import { adsMoney, changePlatforms, ledgerPlatform } from "../src/lib/adsMoney";
 import { adArrival, notClosedList, parseCalling, parseFieldVisits, reasonGroups, reasonText, reviewRanges, sourceOf, speedOf, tcFilter, tcReview, tlFilter, tlReview } from "../src/lib/review";
@@ -284,7 +284,7 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
     const plK = [["Pipeline"], ["Open deals", "1"], [], [], ["Next Follow-up", "Done By", "Customer", "Mobile", "Area", "Type", "kW", "Quote (Rs)"], ["20/12/2026", "Tushar", "Pipe", "9111100012", "", "", "7", "Rs 1"]];
     const spK = [["Date", "Platform", "Campaign / Ad", "Spend (Rs)"], ["11/12/2026", "Meta", "A1", "100"], ["12/12/2026", "Meta", "A1", "100"], ["13/12/2026", "Meta", "A1", "100"], ["14/12/2026", "Meta", "A1", "100"], ["15/12/2026", "Meta", "A1", "100"], ["16/12/2026", "Meta", "A1", "100"], ["17/12/2026", "Meta", "A1", "100"],
       ["12/12/2026", "Google", "G", "200"], ["14/12/2026", "Google", "G", "200"], ["15/12/2026", "Google", "G", "200"]];
-    const rk = adsReport({ leadTabs: [main2, tcTab], leadOwners: ["", "Priyanshi"], calling: [tt], callingNames: ["Tushar"], callingLeadTabs: [{ rows: tt, owner: "Tushar" }], fieldVisits: fvK, pipeline: plK, spend: spK }, D);
+    const rk = adsReport({ leadTabs: [main2, tcTab], leadOwners: ["", "Priyanshi"], calling: [tt], callingNames: ["Tushar"], callingLeadTabs: [{ rows: tt, owner: "Tushar" }], fieldVisits: fvK, spend: spK }, D);
     const fk = rk.facts!, ck = rk.check;
     // 1. Lead count
     eq("dedupe: one lead per person across main / telecaller / Tushar tabs", fk.length, 11);
@@ -307,12 +307,20 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
     eq("arrivalFromRemarks", [arrivalFromRemarks("[AD Meta ad 28/12 09:00]", "2026-12-17"), arrivalFromRemarks("Meta form 30 Nov 10:36 PM", D), arrivalFromRemarks("03/12: 3-4 k bill", D)], ["2025-12-28", "2026-11-30", null]);
     eq("leadMobile: +91 / 0 / 12 digits ok, 11 digits wrong", [leadMobile("+91 87698 55526"), leadMobile("09876543210"), leadMobile("17877702555"), leadMobile("12345"), leadMobile("5123456789")], ["8769855526", "9876543210", "", "", ""]);
     // 3. kW
-    eq("kW: empty column -> '5 kw order' in Next Step, '3.69 kw', Pipeline 7, column 4 wins, nothing = 0", fk.filter((x) => x.order).map((x) => x.kw).sort((a, b) => a - b), [0, 3.69, 4, 5, 7]);
-    eq("kW helpers", [kwFromText("3.69 kw order"), kwFromText("10KW lagna hai"), kwFromText("kw nahi"), orderKw("", "9111100012", ["5 kw"], pipelineKw(plK)), orderKw("6", "", ["5 kw"])], [3.69, 10, 0, 7, 6]);
-    eq("check: orders without kW named", ck.field.ordersNoKw, ["Nothing (12/12)"]);
+    eq("kW: only the System Size column (text and Pipeline ignored), empty = 0", fk.filter((x) => x.order).map((x) => x.kw).sort((a, b) => a - b), [0, 0, 0, 0, 4]);
+    eq("kW helpers", [orderKw(""), orderKw("6"), orderKw("12.4 kW"), orderKw("?")], [0, 6, 12.4, 0]);
+    eq("check: orders without kW named", ck.field.ordersNoKw, ["Himanshu (08/12)", "Gaurav (10/12)", "Pipe (11/12)", "Nothing (12/12)"]);
     eq("check: past visits without Result (today's not counted)", [ck.field.noResult, ck.field.noResultNames], [1, ["Open (15/12)"]]);
     const sk = salesReport(fvK, plK, D);
-    eq("sales tile kW uses the same rule (Dec orders: 5 + 3.69 + 7 + 0 + 4)", Math.round(sk.people.reduce((a, p) => a + p.kw, 0) * 100) / 100, 19.69);
+    eq("sales tile: 5 orders, kW from the column only, 4 khaali", ["orders", "kw", "noKw"].map((k) => sk.people.reduce((a, p) => a + (p[k as "kw"]), 0)), [5, 4, 4]);
+    // Order date in Remarks (owner's rule 26 Dec 2026)
+    eq("orderDate: Remarks, last one wins, else Visit Date, bad date ignored", [orderDate("x | Order date: 15/12/2026", "2026-12-01"), orderDate("Order date: 01/12/2026 | order date: 5/12/2026", null), orderDate("[AD Meta ad 14/12 19:50]", "2026-12-17"), orderDate("Order date: 45/12/2026", "2026-12-17"), orderDate("", null)], ["2026-12-15", "2026-12-05", "2026-12-17", "2026-12-17", null]);
+    const od = (visit: string, name: string, kw: string, remarks: string) => [visit, "Tushar", "", name, "", "", "", "", "Order", kw, "", "", "", "", "", remarks];
+    const odRows = [fvHead.concat(["Follow-up", "Done", "Remarks"]), od("28/11/2026", "NovVisitDecOrder", "5", "Order date: 02/12/2026"), od("30/11/2026", "NovBoth", "9", ""), od("", "NoVisitDate", "6", "Order date: 10/12/2026"), od("", "NoDateAtAll", "3", "DATE BAAKI"), od("12/12/2026", "NextMonth", "7", "Order date: 01/01/2027")];
+    const so = salesReport(odRows, [], D), to = so.people.find((p) => p.name === "Tushar")!;
+    eq("orders by order date: Nov visit + Dec order counts in Dec, undated / Jan do not", [so.monthOrders.map((v) => [v.customer, v.date]), to.orders, to.kw, to.visits], [[["NovVisitDecOrder", "2026-12-02"], ["NoVisitDate", "2026-12-10"]], 2, 11, 1]);
+    eq("daily line: order on its order date", [so.daily.find((d) => d.date === "2026-12-10")!.orders, so.daily.find((d) => d.date === "2026-12-12")!.orders, so.daily.find((d) => d.date === "2026-12-12")!.visits], [1, 0, 1]);
+    eq("check: order without any date named", adsReport({ leadTabs: [], calling: [], fieldVisits: odRows, spend: null }, D).check.field.ordersNoDate, ["NoDateAtAll"]);
     // 4. Spend days
     eq("check: spend last day + missing days up to yesterday (Google 13, 16, 17 Dec)", ck.spend, [{ source: "Meta", first: "2026-12-11", last: "2026-12-17", missing: [] }, { source: "Google", first: "2026-12-12", last: "2026-12-15", missing: ["2026-12-13", "2026-12-16", "2026-12-17"] }]);
     eq("check: no spend tab = null", adsReport({ leadTabs: [], calling: [], fieldVisits: [], spend: null }, D).check.spend, null);
@@ -423,7 +431,7 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
     const t = tlReview(fv, R, T0);
     eq("review: fix / hui / order / close nahi / no-show / khaali", [t.fix, t.held, t.order, t.notClosed, t.noShow, t.blank], [8, 6, 2, 4, 1, 1]);
     eq("review: close % = order / hui", [t.closePct, t.notClosedPct], [33, 67]);
-    eq("review: order kW from text when column empty", fv.find((r) => r.leadId === "WEB-018")!.kw, 5);
+    eq("review: '5 kw order' in the text is not kW, empty column = 0", fv.find((r) => r.leadId === "WEB-018")!.kw, 0);
     eq("review: sources", t.sources.filter((s) => s.fix).map((s) => [s.source, s.fix, s.held, s.order]), [["Meta", 1, 1, 0], ["Google/Website", 1, 1, 1], ["Cold calling", 5, 3, 1], ["Referral", 1, 1, 0]]);
     eq("review: Lead ID prefixes + column H", [sourceOf("FB-1"), sourceOf("WA-3"), sourceOf("RBH-1"), sourceOf("REL-1"), sourceOf("REF-1"), sourceOf("", "Own contact"), sourceOf("", "Dealer"), sourceOf("", "", "[AD Google ad 12/12]")], ["Meta", "WhatsApp", "Retail store", "Relative", "Referral", "Relative", "Dealer", "Google/Website"]);
     eq("review: reason text drops Telecaller / Time / [AD ...]", reasonText("Next", "Telecaller: Priyanshi | Time: 11:00 AM | [AD Meta ad 03/12 08:52] Bill · Apna ghar: Haan | 04/12: papa"), "next 04/12: papa");

@@ -10,7 +10,7 @@
 export type AdSource = "Meta" | "Google" | "Website";
 export const AD_SOURCES: AdSource[] = ["Meta", "Google", "Website"];
 
-export type AdFunnel = { leads: number; junk: number; called: number; connected: number; qualified: number; meetings: number; visits: number; orders: number; kw: number };
+export type AdFunnel = { leads: number; junk: number; called: number; connected: number; qualified: number; meetings: number; visits: number; orders: number; kw: number; noKw: number };
 export type AdSourceRow = AdFunnel & { source: AdSource; spend: number; cpl: number | null; costPerMeeting: number | null; costPerOrder: number | null; speedDays: number | null };
 export type AdRow = AdFunnel & { source: AdSource; ad: string; spend: number; costPerMeeting: number | null };
 export type AdsReport = {
@@ -46,7 +46,7 @@ export type AdsCheck = {
   skipped: SkipCounts;
   spend: { source: "Meta" | "Google"; first: string; last: string; missing: string[] }[] | null; // null = no "Ad Spend" tab
   spendUpto: string; // spend should be filled up to this day (yesterday)
-  field: { noResult: number; noResultNames: string[]; ordersNoKw: string[] };
+  field: { noResult: number; noResultNames: string[]; ordersNoKw: string[]; ordersNoDate: string[] };
 };
 
 // One ad lead with everything that later happened to it (cohort facts).
@@ -88,27 +88,17 @@ export function arrivalFromRemarks(remarks: string, today: string): string | nul
   if (m && MONTHS.includes(m[2].toLowerCase())) return dayMonth(Number(m[1]), MONTHS.indexOf(m[2].toLowerCase()) + 1, today, m[3] ? Number(m[3]) : undefined);
   return null;
 }
-// kW written in words: "5 kw order", "3.69 KW", "10KW lagna hai" → 5 / 3.69 / 10.
-export function kwFromText(s: string): number {
-  const m = (s ?? "").match(/(\d+(?:\.\d+)?)\s*k\.?\s*w\b/i);
-  return m ? Number(m[1]) : 0;
+// One order row's kW: ONLY the "System Size (kW)" column (owner's rule 26 Dec 2026).
+// Empty = 0 and shown as "kW khaali"; never taken from Pipeline or from "5 kw" in the text.
+export function orderKw(sizeCell: string): number {
+  return num((sizeCell ?? "").replace(/k\.?\s*w\.?\s*$/i, ""));
 }
-// kW per mobile from Tushar's "Pipeline" tab (column "kW").
-export function pipelineKw(pl: string[][]): Map<string, number> {
-  const map = new Map<string, number>();
-  const t = table(pl, /^customer$/i);
-  if (!t) return map;
-  const c = { mobile: t.col(/^mobile/i), kw: t.col(/^kw\b|system size/i) };
-  for (const r of t.data) {
-    const mob = m10(t.get(r, c.mobile)), kw = num(t.get(r, c.kw));
-    if (mob.length === 10 && kw > 0) map.set(mob, kw);
-  }
-  return map;
-}
-// One order row's kW: the "System Size (kW)" column; empty → the Pipeline tab (same
-// mobile); still nothing → "5 kw" written in Next Step / Result / Remarks. 0 = unknown.
-export function orderKw(sizeCell: string, mobile: string, texts: string[], pipeline?: Map<string, number>): number {
-  return num(sizeCell) || pipeline?.get(m10(mobile)) || texts.map(kwFromText).find((x) => x > 0) || 0;
+// The day an order counts on: "Order date: dd/mm/yyyy" in Field Visits Remarks (the last
+// one if written twice), else the Visit Date. null = neither, so the order is in no month.
+export function orderDate(remarks: string, visitDate: string | null): string | null {
+  const all = [...(remarks ?? "").matchAll(/order\s*date\s*[:\-–]?\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/gi)];
+  const m = all[all.length - 1];
+  return (m && dayMonth(Number(m[1]), Number(m[2]), "", Number(m[3]))) || visitDate;
 }
 const num = (s: string) => {
   const n = Number(String(s ?? "").replace(/rs\.?|₹|,|\s/gi, ""));
@@ -303,17 +293,16 @@ type Field = { visit: boolean; order: boolean; kw: number; entry: boolean; by: s
 function fieldTable(fv: string[][]) {
   const t = table(fv, /^visit date/i);
   if (!t) return null;
-  const c = { mobile: t.col(/^mobile/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), next: t.col(/next step/i), remarks: t.col(/^remarks?/i) };
-  const kwOf = (r: string[], pl?: Map<string, number>) => orderKw(t.get(r, c.kw), t.get(r, c.mobile), [t.get(r, c.next), t.get(r, c.res), t.get(r, c.remarks)], pl);
+  const c = { mobile: t.col(/^mobile/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), remarks: t.col(/^remarks?/i) };
+  const kwOf = (r: string[]) => orderKw(t.get(r, c.kw));
   return { ...t, c, kwOf };
 }
 
-export function visitsByMobile(fv: string[][], pipeline: string[][] = []): Map<string, Field> {
+export function visitsByMobile(fv: string[][]): Map<string, Field> {
   const map = new Map<string, Field>();
   const t = fieldTable(fv);
   if (!t) return map;
   const { c } = t;
-  const pl = pipelineKw(pipeline);
   for (const r of t.data) {
     const mob = m10(t.get(r, c.mobile));
     if (mob.length < 10) continue;
@@ -322,30 +311,32 @@ export function visitsByMobile(fv: string[][], pipeline: string[][] = []): Map<s
     const order = /order/i.test(res);
     const date = adDate(t.get(r, c.date));
     map.set(mob, {
-      visit: old.visit || (!!res && !/no.?show|cancel/i.test(res)), order: old.order || order, kw: old.kw + (order ? t.kwOf(r, pl) : 0),
+      visit: old.visit || (!!res && !/no.?show|cancel/i.test(res)), order: old.order || order, kw: old.kw + (order ? t.kwOf(r) : 0),
       entry: true, by: t.get(r, c.by) || old.by, noResult: !res && date ? first(old.noResult, date) : old.noResult,
     });
   }
   return map;
 }
 
-// Field Visits health: past visits without a Result, orders whose kW is unknown
-// (column, Pipeline and Next Step / Remarks all empty).
-export function fieldCheck(fv: string[][], pipeline: string[][], today: string): AdsCheck["field"] {
-  const out: AdsCheck["field"] = { noResult: 0, noResultNames: [], ordersNoKw: [] };
+// Field Visits health: past visits without a Result, orders whose
+// "System Size (kW)" is empty, orders with no date at all (counted in no month).
+export function fieldCheck(fv: string[][], today: string): AdsCheck["field"] {
+  const out: AdsCheck["field"] = { noResult: 0, noResultNames: [], ordersNoKw: [], ordersNoDate: [] };
   const t = fieldTable(fv);
   if (!t) return out;
   const { c } = t;
-  const pl = pipelineKw(pipeline);
   for (const r of t.data) {
     const date = adDate(t.get(r, c.date)), cust = t.get(r, c.cust), res = t.get(r, c.res);
-    if (!date || !cust) continue;
-    const label = `${cust} (${date.slice(8, 10)}/${date.slice(5, 7)})`;
+    if (!cust) continue;
+    const isOrder = /order/i.test(res), on = isOrder ? orderDate(t.get(r, c.remarks), date) : date;
+    const label = on ? `${cust} (${on.slice(8, 10)}/${on.slice(5, 7)})` : cust;
+    if (isOrder && !t.kwOf(r)) out.ordersNoKw.push(label);
+    if (isOrder && !on) out.ordersNoDate.push(cust);
+    if (!date) continue;
     if (!res && date < today) {
       out.noResult++;
       out.noResultNames.push(label);
     }
-    if (/order/i.test(res) && !t.kwOf(r, pl)) out.ordersNoKw.push(label);
   }
   out.noResultNames = out.noResultNames.slice(-5); // newest few
   return out;
@@ -378,8 +369,7 @@ export function parseSpend(rows: string[][]): { date: string; source: AdSource; 
 // callingNames[i] = telecaller whose "Meri Calling" calling[i] is.
 // callingLeadTabs = calling-style tabs that are also an ad-lead source (Tushar's "Website Leads").
 // Every lead tab is read the same way and mergeLeads() keeps one lead per person.
-// pipeline = Tushar's "Pipeline" tab (kW of an order whose Field Visits kW is empty).
-export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]; fieldVisits: string[][]; spend: string[][] | null; leadOwners?: string[]; callingNames?: string[]; callingLeadTabs?: { rows: string[][]; owner: string }[]; pipeline?: string[][] }, today: string): AdsReport {
+export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]; fieldVisits: string[][]; spend: string[][] | null; leadOwners?: string[]; callingNames?: string[]; callingLeadTabs?: { rows: string[][]; owner: string }[] }, today: string): AdsReport {
   const log = newParseLog();
   const all: Lead[] = [];
   input.leadTabs.forEach((tab, ti) => {
@@ -391,7 +381,7 @@ export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]
   const { leads: unique, merged, clash } = mergeLeads(all, log.dupDates);
   const byMobile = new Map(unique.map((l) => [l.mobile, l]));
   const calls = callingByMobile(input.calling, input.callingNames);
-  const visits = visitsByMobile(input.fieldVisits, input.pipeline);
+  const visits = visitsByMobile(input.fieldVisits);
   const spend = input.spend ? parseSpend(input.spend) : [];
 
   // ---------- "Data ki jaanch" ----------
@@ -416,11 +406,11 @@ export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]
     skipped: log.skip,
     spend: input.spend ? spendCheck(spend, addDays(today, -1)) : null,
     spendUpto: addDays(today, -1),
-    field: fieldCheck(input.fieldVisits, input.pipeline ?? [], today),
+    field: fieldCheck(input.fieldVisits, today),
   };
   const month = today.slice(0, 7);
 
-  const zero = (): AdFunnel => ({ leads: 0, junk: 0, called: 0, connected: 0, qualified: 0, meetings: 0, visits: 0, orders: 0, kw: 0 });
+  const zero = (): AdFunnel => ({ leads: 0, junk: 0, called: 0, connected: 0, qualified: 0, meetings: 0, visits: 0, orders: 0, kw: 0, noKw: 0 });
   const bySource = new Map<AdSource, AdFunnel & { speed: number[] }>(AD_SOURCES.map((s) => [s, { ...zero(), speed: [] }]));
   const byAd = new Map<string, AdRow>();
   const daily = new Map<string, { date: string; Meta: number; Google: number; Website: number }>();
@@ -441,6 +431,7 @@ export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]
     if (fv?.order) {
       f.orders++;
       f.kw += fv.kw;
+      if (!fv.kw) f.noKw++;
     }
   };
   for (const l of byMobile.values()) {
@@ -562,7 +553,7 @@ export function trend(cur: number | null, prev: number | null): Trend {
   return cur >= prev * (1 + ADS_RULES.worsePct / 100) ? "worse" : null;
 }
 
-const zeroFunnel = (): AdFunnel => ({ leads: 0, junk: 0, called: 0, connected: 0, qualified: 0, meetings: 0, visits: 0, orders: 0, kw: 0 });
+const zeroFunnel = (): AdFunnel => ({ leads: 0, junk: 0, called: 0, connected: 0, qualified: 0, meetings: 0, visits: 0, orders: 0, kw: 0, noKw: 0 });
 function addFact(f: AdFunnel, x: AdLeadFact) {
   f.leads++;
   if (x.junk) f.junk++;
@@ -574,6 +565,7 @@ function addFact(f: AdFunnel, x: AdLeadFact) {
   if (x.order) {
     f.orders++;
     f.kw += x.kw;
+    if (!x.kw) f.noKw++;
   }
 }
 const finish = (f: AdFunnel, start: string, end: string, spend: number, today: string): WeekRow => ({

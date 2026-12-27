@@ -139,8 +139,8 @@ export function bucketOf(result: string): Bucket {
   return "other";
 }
 
-// kW: the "System Size (kW)" column, else Pipeline kW (same mobile), else "5 kw" in the text (ads.orderKw).
-export function parseFieldVisits(rows: string[][], plKw?: Map<string, number>): FvRow[] {
+// kW: the "System Size (kW)" column only; empty = 0, shown as "kW khaali" (ads.orderKw).
+export function parseFieldVisits(rows: string[][]): FvRow[] {
   const t = table(rows, /^visit date/i);
   if (!t) return [];
   const c = {
@@ -158,7 +158,7 @@ export function parseFieldVisits(rows: string[][], plKw?: Map<string, number>): 
     const bucket = bucketOf(result);
     out.push({
       row: t.start + i + 1, date, by: t.get(r, c.by), leadId, customer, mobile: t.get(r, c.mobile), area: t.get(r, c.area), type: t.get(r, c.type), leadSource: t.get(r, c.src),
-      result, kw: orderKw(t.get(r, c.kw), t.get(r, c.mobile), [nextStep, result, remarks], plKw), quote: num(t.get(r, c.quote)), advance: num(t.get(r, c.adv)), nextStep, followUp: day(t.get(r, c.fu)) ?? "", fuDone: yes(t.get(r, c.fuDone)),
+      result, kw: orderKw(t.get(r, c.kw)), quote: num(t.get(r, c.quote)), advance: num(t.get(r, c.adv)), nextStep, followUp: day(t.get(r, c.fu)) ?? "", fuDone: yes(t.get(r, c.fuDone)),
       remarks, telecaller: t.get(r, c.tc), source: sourceOf(leadId, t.get(r, c.src)), bucket, groups: bucket === "notClosed" ? reasonGroups(nextStep, remarks) : [],
     });
   });
@@ -218,7 +218,7 @@ export type TlReview = {
   range: Range; rows: FvRow[]; // rows with Visit Date in range (the lists are made from these)
   fix: number; held: number; order: number; notClosed: number; noShow: number; blank: number; other: number; closePct: number | null; notClosedPct: number | null;
   flags: { key: FlagKey; label: string; n: number }[];
-  sources: { source: Source; fix: number; held: number; order: number; closePct: number | null; kw: number; quote: number }[];
+  sources: { source: Source; fix: number; held: number; order: number; closePct: number | null; kw: number; noKw: number; quote: number }[];
   groups: { group: string; n: number; pct: number | null }[];
   people: { name: string; held: number; order: number; orderPct: number | null; unclear: number }[];
   results: Record<string, number>; // "Not interested" 13 ...
@@ -231,7 +231,7 @@ export function tlReview(all: FvRow[], range: Range, today: string): TlReview {
   const fix = rows.length, h = n("held"), order = n("order"), notClosed = n("notClosed");
   const sources = SOURCES.map((source) => {
     const s = f(`src:${source}`), sh = s.filter(held), so = sh.filter((r) => r.bucket === "order");
-    return { source, fix: s.length, held: sh.length, order: so.length, closePct: pctOf(so.length, sh.length), kw: so.reduce((a, r) => a + r.kw, 0), quote: sh.reduce((a, r) => a + r.quote, 0) };
+    return { source, fix: s.length, held: sh.length, order: so.length, closePct: pctOf(so.length, sh.length), kw: so.reduce((a, r) => a + r.kw, 0), noKw: so.filter((r) => !r.kw).length, quote: sh.reduce((a, r) => a + r.quote, 0) };
   }).filter((s) => s.fix || ["Meta", "Google/Website", "WhatsApp", "Cold calling", "Referral", "Retail store", "Relative"].includes(s.source));
   const groups = [...REASON_GROUPS.map((g) => g.group), UNCLEAR].map((group) => {
     const g = n(`group:${group}`);

@@ -87,6 +87,7 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
   const orders = s?.people.reduce((a, p) => a + p.orders, 0) ?? 0;
   const orderTarget = s?.people.reduce((a, p) => a + p.orderTarget, 0) ?? 0;
   const kw = s?.people.reduce((a, p) => a + p.kw, 0) ?? 0;
+  const kwText = kwLabel(kw, s?.people.reduce((a, p) => a + (p.noKw || 0), 0) ?? 0);
   return (
     <div className="mx-auto max-w-7xl space-y-5">
       <DataCheck r={r} />
@@ -109,7 +110,7 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
         <Tile label="Aaj calls" value={sum((t) => t.today.dials)} sub={`Target ${sum((t) => t.target.dials)} · connect ${sum((t) => t.today.connected)}`} />
         <Tile label="Aaj meetings fix" value={sum((t) => t.today.meetings)} sub={`Target ${sum((t) => t.target.meetings)}`} />
         <Tile label="Aaj ki site visits" value={s?.todayVisits.length ?? "–"} sub={`${s?.todayVisits.filter((v) => !v.result).length ?? 0} ka result baaki`} />
-        <Tile label="Orders (is mahine)" value={orders} sub={`Target ${orderTarget} · ${kw.toFixed(1)} kW`} tone={orderTarget && pct(orders, orderTarget) < 30 ? "bad" : undefined} />
+        <Tile label="Orders (is mahine)" value={orders} sub={`Target ${orderTarget} · ${kwText}`} tone={orderTarget && pct(orders, orderTarget) < 30 ? "bad" : undefined} />
         <Tile label="Advance mila (mahina)" value={s ? lakh(s.advanceMonth) : "–"} sub={s ? `Quotes ${lakh(s.quoteMonth)}` : ""} />
         <Tile label="Open pipeline" value={s ? lakh(s.pipeline.value) : "–"} sub={s ? `${s.pipeline.open} deals · ${s.pipeline.overdue} follow-up late` : ""} />
       </div>
@@ -122,7 +123,7 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
           { label: "Meeting fix", value: sum((t) => t.month.meetings) },
           { label: "Visit hui", value: s?.people.reduce((a, p) => a + p.visits, 0) ?? 0 },
           { label: "Quotation", value: s?.people.reduce((a, p) => a + p.quotes, 0) ?? 0 },
-          { label: "Order", value: orders, sub: `${kw.toFixed(1)} kW` },
+          { label: "Order", value: orders, sub: kwText },
         ]} />
       </Section>
 
@@ -177,7 +178,7 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
                   <div className="mb-2 font-semibold">{p.name}</div>
                   <Row label="Visits (mahina)"><Bar v={p.visits} of={p.visitTarget} /></Row>
                   <Row label="Orders"><Bar v={p.orders} of={p.orderTarget} /></Row>
-                  <Row label="kW bika">{p.kw.toFixed(1)}</Row>
+                  <Row label="kW bika">{kwLabel(p.kw, p.noKw)}</Row>
                   <Row label="Quotation diye">{p.quotes}</Row>
                   <Row label="Visit → order">{p.visits ? pct(p.orders, p.visits) + "%" : "—"}</Row>
                   <Row label="Advance">{inr(p.advance)}</Row>
@@ -191,7 +192,7 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
                 <h3 className="mb-2 mt-4 text-xs font-semibold text-mute">RESULT NAHI BHARA ({s.resultPending.length})</h3>
                 <List empty="Sab visits ka result bhara hai. 👍" rows={s.resultPending.slice(0, 8).map((v) => [v.customer, `${dmy(v.date)} · ${v.by || "?"}`, ""])} />
                 <h3 className="mb-2 mt-4 text-xs font-semibold text-mute">IS MAHINE KE ORDERS ({s.monthOrders.length})</h3>
-                <List empty="Is mahine abhi order nahi." rows={s.monthOrders.map((v) => [v.customer, `${dmy(v.date)} · ${v.by} · ${v.kw} kW`, v.quote ? lakh(v.quote) : ""])} />
+                <List empty="Is mahine abhi order nahi." rows={s.monthOrders.map((v) => [v.customer, `${dmy(v.date)} · ${v.by || "?"} · ${v.kw ? v.kw + " kW" : "kW khaali"}`, v.quote ? lakh(v.quote) : ""])} />
               </div>
               <div>
                 <h3 className="mb-2 text-xs font-semibold text-mute">SABSE BADE OPEN DEALS (quotation diya, order nahi)</h3>
@@ -283,7 +284,7 @@ function Ads({ a }: { a: NonNullable<DirectorReport["ads"]> }) {
         { label: "Connected", value: t.connected },
         { label: "Qualified", value: t.qualified },
         { label: "Meeting / visit", value: t.meetings },
-        { label: "Order", value: t.orders, sub: `${t.kw.toFixed(1)} kW` },
+        { label: "Order", value: t.orders, sub: kwLabel(t.kw, t.noKw) },
       ]} />
       <div className="grid gap-3 md:grid-cols-3">
         {a.month.map((m) => (
@@ -333,6 +334,9 @@ const cumulative = (v: number[]) => v.reduce<number[]>((a, x) => [...a, (a[a.len
 
 // "Data ki jaanch": a small strip on top so a counting mistake shows itself
 // (owner's request 18 Dec 2026). Red = something does not add up.
+// "78.0 kW · 5 kW khaali": orders whose "System Size (kW)" is empty count as 0.
+const kwLabel = (kw: number, noKw?: number) => `${kw.toFixed(1)} kW${noKw ? ` · ${noKw} kW khaali` : ""}`;
+
 function DataCheck({ r }: { r: DirectorReport }) {
   const [open, setOpen] = useState(false);
   const c = r.ads?.check;
@@ -369,9 +373,9 @@ function DataCheck({ r }: { r: DirectorReport }) {
     }
     const f = c.field;
     items.push({
-      bad: f.ordersNoKw.length > 0 || f.noResult > 0,
-      text: <>Field Visits: <b>{f.noResult}</b> visit bina Result · <b>{f.ordersNoKw.length}</b> order bina kW</>,
-      more: <>{f.noResultNames.length ? <div>Bina Result (naye): {f.noResultNames.join(", ")}</div> : null}{f.ordersNoKw.length ? <div>Order bina kW: {f.ordersNoKw.join(", ")}</div> : null}</>,
+      bad: f.ordersNoKw.length > 0 || f.noResult > 0 || !!f.ordersNoDate?.length,
+      text: <>Field Visits: <b>{f.noResult}</b> visit bina Result · <b>{f.ordersNoKw.length}</b> order: kW khaali{f.ordersNoDate?.length ? <> · <b>{f.ordersNoDate.length}</b> order bina date (kisi mahine mein nahi gine)</> : null}</>,
+      more: <>{f.noResultNames.length ? <div>Bina Result (naye): {f.noResultNames.join(", ")}</div> : null}{f.ordersNoKw.length ? <div>Order, kW khaali: {f.ordersNoKw.join(", ")}</div> : null}{f.ordersNoDate?.length ? <div>Order bina date (Visit Date ya Remarks mein &quot;Order date: dd/mm/yyyy&quot; bharein): {f.ordersNoDate.join(", ")}</div> : null}</>,
     });
   }
   if (r.sheets?.length) items.push({
