@@ -404,16 +404,21 @@ export function buildAlerts(r: DirectorReport, hourIst: number): DirectorReport[
 // Memory first (same server instance), then the settings table (survives cold
 // starts). If Drive does not answer, the sheet is simply read again.
 type SheetCacheEntry = { modified: string; day: string; tabs: Record<string, string[][]>; at?: string };
-const gc = globalThis as typeof globalThis & { __sheetCache?: Map<string, SheetCacheEntry> };
+const gc = globalThis as typeof globalThis & { __sheetCache?: Map<string, SheetCacheEntry>; __lastRead?: Map<string, { at: string; tabs: Record<string, string[][]> }> };
 export type CacheStats = { fromCache: number; read: number };
 
 type CacheDeps = { modified: typeof sheetModifiedTime; read: typeof readTabs; today: () => string };
 const realDeps: CacheDeps = { modified: sheetModifiedTime, read: readTabs, today: () => todayIst() };
 
+// `since`: data known good at that time or later is reused from memory with no Google call (a click-list
+// uses exactly the rows its number was counted from, and many clicks cannot hit the Sheets quota).
 // `at` = when the data was actually read from Google (an older time when it came from the cache).
-export async function readTabsCached(id: string, tabs: string[], stats?: CacheStats, deps: CacheDeps = realDeps): Promise<(Awaited<ReturnType<typeof readTabs>>) & { at?: string | null; cached?: boolean }> {
+export async function readTabsCached(id: string, tabs: string[], stats?: CacheStats, deps: CacheDeps = realDeps, since?: string): Promise<(Awaited<ReturnType<typeof readTabs>>) & { at?: string | null; cached?: boolean }> {
   const key = "sheetcache:" + id + ":" + tabs.join("|");
   const today = deps.today();
+  const lastRead = (gc.__lastRead ??= new Map<string, { at: string; tabs: Record<string, string[][]> }>());
+  const last = lastRead.get(key);
+  if (since && last && last.at >= since) return { ok: true, tabs: last.tabs, at: last.at, cached: true };
   const modified = await deps.modified(id);
   if (modified) {
     const mem = (gc.__sheetCache ??= new Map());
@@ -421,6 +426,7 @@ export async function readTabsCached(id: string, tabs: string[], stats?: CacheSt
     if (!hit || hit.modified !== modified || hit.day !== today) hit = await getSetting<SheetCacheEntry | null>(key, null);
     if (hit && hit.modified === modified && hit.day === today) {
       mem.set(key, hit);
+      lastRead.set(key, { at: new Date().toISOString(), tabs: hit.tabs });
       if (stats) stats.fromCache++;
       return { ok: true, tabs: hit.tabs, at: hit.at ?? null, cached: true };
     }
@@ -428,6 +434,7 @@ export async function readTabsCached(id: string, tabs: string[], stats?: CacheSt
   const res = await deps.read(id, tabs);
   const at = new Date().toISOString();
   if (stats) stats.read++;
+  if (res.ok) lastRead.set(key, { at, tabs: res.tabs });
   if (res.ok && modified) {
     const entry = { modified, day: today, tabs: res.tabs, at };
     (gc.__sheetCache ??= new Map()).set(key, entry);
@@ -552,23 +559,34 @@ export async function getReviewData(): Promise<ReviewData> {
 }
 
 // ---------- the list behind a Dashboard number (?part=list) ----------
-// Read when the number is clicked (the month's calls are ~3000 rows, too many for the 5-minute
+// Made when the number is clicked (the month's calls are ~3000 rows, too many for the 5-minute
 // report), with the same filters that count. key: "calls" | "connected" | "qualified" |
 // "meetings" | "adToday" | "adPending" | "fuDue" (when = today / month, tc = one telecaller or
-// empty = team) or "fv:<FvPick>" (Field Visits).
-export const TC_LISTS = ["calls", "connected", "qualified", "meetings", "adToday", "adPending", "fuDue"];
-export const FV_LISTS = ["todayVisits", "visits", "quotes", "orders"];
-export async function dashList(key: string, when: "today" | "month", tc: string): Promise<{ calls?: CallRow[]; fv?: FvRow[]; error?: string } | null> {
-  const d = await getReviewData();
-  if (key.startsWith("fv:")) {
-    const k = key.slice(3);
-    return FV_LISTS.includes(k) ? { fv: dashFv(d.fv, k as FvPick, d.today), error: d.fvError } : null;
+// empty = team) or "fv:<FvPick>" (Field Visits). reportAt = `at` of the report on the screen:
+// the rows it was built from are reused (its sheets were read shortly before `at`).
+const TC_LISTS = ["calls", "connected", "qualified", "meetings", "adToday", "adPending", "fuDue"];
+const FV_LISTS = ["todayVisits", "visits", "quotes", "orders"];
+const READ_MS = 90 * 1000;
+export async function dashList(key: string, when: "today" | "month", tc: string, reportAt = ""): Promise<{ calls?: CallRow[]; fv?: FvRow[]; error?: string } | null> {
+  const fvKey = key.startsWith("fv:") ? key.slice(3) : "";
+  if (fvKey ? !FV_LISTS.includes(fvKey) : !TC_LISTS.includes(key)) return null;
+  if (!sheetReaderConfigured()) return { error: "Google service account set nahi hai" };
+  const cfg = await getDirectorConfig();
+  const today = todayIst();
+  const t = Date.parse(reportAt);
+  const since = Number.isFinite(t) ? new Date(t - READ_MS).toISOString() : undefined;
+  const hint = (name: string, e = "") => (/quota/i.test(e) ? "Google ne sheet padhna thodi der roka hai (1 minute mein bahut baar padhi gayi). 1 minute baad dobara click karein." : sheetErrorHint(name, e));
+  if (fvKey) {
+    const r = await readTabsCached(cfg.salesSheet, ["Field Visits", "Pipeline", "Website Leads"], undefined, realDeps, since);
+    return r.ok ? { fv: dashFv(parseFieldVisits(r.tabs["Field Visits"] ?? []), fvKey as FvPick, today) } : { error: hint("Tushar ki TL sales sheet", r.error) };
   }
-  if (!TC_LISTS.includes(key)) return null;
-  const range = when === "month" ? monthRange(d.today) : { from: d.today, to: d.today };
-  const sheets = d.calling.filter((c) => !tc || c.name.toLowerCase() === tc.toLowerCase());
-  return {
-    calls: sheets.flatMap((c) => tcFilter(c.rows.filter((r) => r.mobile), key, range, d.today).map((r) => ({ ...r, by: c.name }))),
-    error: sheets.map((c) => c.error).filter(Boolean).join(" · ") || undefined,
-  };
+  const range = when === "month" ? monthRange(today) : { from: today, to: today };
+  const errors = new Set<string>();
+  const lists = await Promise.all(cfg.telecallers.filter((c) => !tc || c.name.toLowerCase() === tc.toLowerCase()).map(async (c) => {
+    const r = await readTabsCached(c.id, ["Meri Calling", "Website Leads"], undefined, realDeps, since);
+    if (r.ok) return tcFilter(dashCalls(r.tabs["Meri Calling"] ?? [], today), key, range, today).map((x) => ({ ...x, by: c.name }));
+    errors.add(hint(`${c.name} ki calling sheet`, r.error));
+    return [];
+  }));
+  return { calls: lists.flat(), error: [...errors].join(" · ") || undefined };
 }
