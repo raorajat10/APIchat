@@ -1,11 +1,12 @@
 "use client";
-import { ReactNode, useState, useSyncExternalStore } from "react";
+import { ReactNode, useCallback, useState, useSyncExternalStore } from "react";
 import { FlowLine, LineChart } from "@/components/LineChart";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 import type { DirectorConfig, DirectorReport, TelecallerReport } from "@/lib/director";
+import { AdBucket, AdPick, AdSource, adsFilter } from "@/lib/ads";
 import { nowIst } from "@/lib/review";
 import { AdsMoneyBox } from "./AdsMoney";
-import { Review } from "./Review";
+import { ListOverlay, Num, Review } from "./Review";
 import { WeeklyAds } from "./WeeklyAds";
 
 type Data = { report: DirectorReport; config?: DirectorConfig; managers?: { id: number; name: string; email: string }[] };
@@ -247,7 +248,7 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
       ) : null}
 
       <Section title="5. Ads: Meta + Google" note="Ad leads (Website Leads sheet + telecaller sheets) ko mobile number se calling aur Field Visits se milaya. Kharcha 'Ad Spend' tab se.">
-        {!r.ads ? <Empty text="Website Leads sheet abhi nahi padhi ja saki (upar 'Dhyan dein' dekhein)." /> : <Ads a={r.ads} />}
+        {!r.ads ? <Empty text="Website Leads sheet abhi nahi padhi ja saki (upar 'Dhyan dein' dekhein)." /> : <Ads a={r.ads} today={r.today} />}
         {r.ads && admin ? <WeeklyAds today={r.today} /> : null}
       </Section>
 
@@ -272,28 +273,49 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
 const SRC_COLOR: Record<string, string> = { Meta: "#257de0", Google: "#f47230", Website: "#00b894" };
 const money = (n: number | null) => (n === null ? "—" : inr(n));
 
-function Ads({ a }: { a: NonNullable<DirectorReport["ads"]> }) {
+const PICK_LABEL: Record<AdBucket, string> = {
+  leads: "Ad leads", junk: "Kamzor / galat", called: "Call hui", connected: "Connected", qualified: "Qualified", meetings: "Meeting / visit", visits: "Visit hui", orders: "Order", noKw: "Order, kW khaali",
+  notCalled: "Call NAHI hui", notConnected: "Phone nahi utha", notQualified: "Baat hui par qualified nahi", noMeeting: "Qualified par meeting nahi", noOrder: "Meeting hui par order nahi",
+  qualifiedNotConnected: "Qualified, par Connected nahi likha", uncalled: "Ad leads jinhe call nahi hui",
+};
+
+// Every number opens the leads behind it: counted and listed by the same rule (adsFilter in
+// lib/ads.ts) on rows that came in the same answer, shown in TL Review's list (ListOverlay).
+function Ads({ a, today }: { a: NonNullable<DirectorReport["ads"]>; today: string }) {
+  const [pick, setPick] = useState<AdPick | null>(null);
+  const close = useCallback(() => setPick(null), []);
+  const list = (p: AdPick) => adsFilter(a.leads ?? [], p, today);
+  const show = (bucket: AdBucket, source?: AdSource, ad?: string) => () => setPick({ bucket, source, ad });
+  const gap = (bucket: AdBucket) => ({ n: list({ bucket }).length, label: PICK_LABEL[bucket], onClick: show(bucket) });
+  const skipped = list({ bucket: "qualifiedNotConnected" }).length;
+  const uncalled = list({ bucket: "uncalled" }).length;
   const t = a.total;
   const labels = a.daily.map((d) => dd(d.date));
   const hasSpend = a.spendDaily.some((d) => d.Meta || d.Google);
   return (
     <div className="space-y-5">
       <FlowLine steps={[
-        { label: "Ad leads", value: t.leads, sub: t.junk ? `${t.junk} kamzor/galat` : undefined },
-        { label: "Call hui", value: t.called },
-        { label: "Connected", value: t.connected },
-        { label: "Qualified", value: t.qualified },
-        { label: "Meeting / visit", value: t.meetings },
-        { label: "Order", value: t.orders, sub: kwLabel(t.kw, t.noKw) },
+        { label: "Ad leads", value: t.leads, onClick: show("leads"), sub: t.junk ? <SubLink onClick={show("junk")}>{t.junk} kamzor/galat</SubLink> : undefined },
+        { label: "Call hui", value: t.called, onClick: show("called"), gap: gap("notCalled") },
+        { label: "Connected", value: t.connected, onClick: show("connected"), gap: gap("notConnected") },
+        { label: "Qualified", value: t.qualified, onClick: show("qualified"), gap: gap("notQualified") },
+        { label: "Meeting / visit", value: t.meetings, onClick: show("meetings"), gap: gap("noMeeting") },
+        { label: "Order", value: t.orders, onClick: show("orders"), gap: gap("noOrder"), sub: <>{kwLabel(t.kw)}{t.noKw ? <> · <SubLink onClick={show("noKw")}>{t.noKw} kW khaali</SubLink></> : null}</> },
       ]} />
+      {pick ? (
+        <ListOverlay today={today} onClose={close} o={{
+          title: [pick.ad && pick.ad === pick.source ? `${pick.ad} (ad ka naam nahi likha)` : pick.ad ?? pick.source, PICK_LABEL[pick.bucket]].filter(Boolean).join(": "), ads: list(pick), why: pick.bucket === "junk",
+          note: <>{pick.bucket === "uncalled" ? "Pichhle 14 din" : `1 ${mon(today.slice(0, 7))} se aaj tak`} mein aayi leads · ek lead = ek insaan (mobile se){pick.bucket === "notQualified" && skipped ? <> · {t.connected} − {t.qualified} = {t.connected - t.qualified} se zyada isliye hai ki <SubLink onClick={show("qualifiedNotConnected")}>{skipped} leads</SubLink> Qualified hain par unka Call Outcome &quot;Connected&quot; nahi likha</> : null}</>,
+        }} />
+      ) : null}
       <div className="grid gap-3 md:grid-cols-3">
         {a.month.map((m) => (
           <div key={m.source} className="rounded-xl border border-line p-3">
             <div className="mb-2 flex items-center gap-2 font-semibold"><span className="inline-block h-2.5 w-2.5 rounded-full" style={{ background: SRC_COLOR[m.source] }} />{m.source === "Website" ? "Website (bina ad)" : m.source + " ads"}<span className="ml-auto text-xs font-normal text-mute">is mahine</span></div>
-            <Row label="Leads">{m.leads}{m.junk ? <span className="text-xs text-mute"> ({m.junk} kamzor)</span> : null}</Row>
-            <Row label="Call hui">{m.called}{m.leads ? <span className="text-xs text-mute"> ({pct(m.called, m.leads)}%)</span> : null}</Row>
-            <Row label="Meeting / visit">{m.meetings}</Row>
-            <Row label="Order">{m.orders}</Row>
+            <Row label="Leads"><Num n={m.leads} onClick={show("leads", m.source)} />{m.junk ? <span className="text-xs text-mute"> (<SubLink onClick={show("junk", m.source)}>{m.junk} kamzor</SubLink>)</span> : null}</Row>
+            <Row label="Call hui"><Num n={m.called} onClick={show("called", m.source)} />{m.leads ? <span className="text-xs text-mute"> ({pct(m.called, m.leads)}%)</span> : null}</Row>
+            <Row label="Meeting / visit"><Num n={m.meetings} onClick={show("meetings", m.source)} /></Row>
+            <Row label="Order"><Num n={m.orders} onClick={show("orders", m.source)} /></Row>
             {m.source !== "Website" ? (
               <>
                 <Row label="Kharcha">{m.spend ? inr(m.spend) : <span className="text-xs text-accent">bhara nahi</span>}</Row>
@@ -319,16 +341,18 @@ function Ads({ a }: { a: NonNullable<DirectorReport["ads"]> }) {
       <div className="grid gap-5 lg:grid-cols-2">
         <div>
           <h3 className="mb-2 text-xs font-semibold text-mute">AD / CAMPAIGN WISE (is mahine)</h3>
-          <List empty="Is mahine abhi koi ad lead nahi." rows={a.ads.map((x) => [x.ad, `${x.spend ? inr(x.spend) + " · " : ""}${x.leads} leads · ${x.called} call · ${x.meetings} meeting${x.costPerMeeting ? " · " + inr(x.costPerMeeting) + "/meeting" : ""}`, <span key="o" className={x.orders ? "font-semibold text-emerald-700" : x.spend && !x.leads ? "font-semibold text-accent" : "text-mute"}>{x.spend && !x.leads ? "0 lead" : x.orders + " order"}</span>])} />
+          <List empty="Is mahine abhi koi ad lead nahi." rows={a.ads.map((x) => [x.leads ? <SubLink key="a" onClick={show("leads", x.source, x.ad)}>{x.ad}</SubLink> : x.ad, `${x.spend ? inr(x.spend) + " · " : ""}${x.leads} leads · ${x.called} call · ${x.meetings} meeting${x.costPerMeeting ? " · " + inr(x.costPerMeeting) + "/meeting" : ""}`, <span key="o" className={x.orders ? "font-semibold text-emerald-700" : x.spend && !x.leads ? "font-semibold text-accent" : "text-mute"}>{x.spend && !x.leads ? "0 lead" : x.orders + " order"}</span>])} />
         </div>
         <div>
-          <h3 className="mb-2 text-xs font-semibold text-mute">AD LEADS JINHE CALL NAHI HUI (14 din)</h3>
+          <h3 className="mb-2 text-xs font-semibold text-mute">AD LEADS JINHE CALL NAHI HUI (14 din): <Num n={uncalled} onClick={show("uncalled")} /></h3>
           <List empty="Saari ad leads ko call ho chuki hai. 👍" rows={a.uncalled.map((u) => [u.name || "—", `${u.ad} · ${dmy(u.date)}`, <span key="d" className={u.days >= 1 ? "font-semibold text-accent" : "text-mute"}>{u.days ? u.days + " din se" : "aaj"}</span>])} />
         </div>
       </div>
     </div>
   );
 }
+
+const SubLink = ({ onClick, children }: { onClick: () => void; children: ReactNode }) => <button onClick={onClick} className="cursor-pointer underline decoration-dotted underline-offset-2 hover:text-brand">{children}</button>;
 
 const cumulative = (v: number[]) => v.reduce<number[]>((a, x) => [...a, (a[a.length - 1] ?? 0) + x], []);
 

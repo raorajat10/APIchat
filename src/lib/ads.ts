@@ -26,7 +26,8 @@ export type AdsReport = {
   check: AdsCheck; // "Data ki jaanch" strip (owner's request 18 Dec 2026)
   // Raw per-lead and per-spend-row facts for the week-wise box (weeklyAds). Kept in
   // the server cache only; the API strips them before sending the report.
-  facts?: AdLeadFact[];
+  facts?: AdLeadRow[];
+  leads?: AdLeadRow[]; // the rows behind every number of section 5 (added by the API from `facts`, see screenLeads)
   spendFacts?: SpendFact[];
 };
 
@@ -56,6 +57,15 @@ export type AdLeadFact = {
   meeting: boolean; meetingDate: string | null;
   fvEntry: boolean; visit: boolean; noResult: string | null; consultant: string; // Field Visits
   order: boolean; kw: number;
+};
+// The same lead with everything the click-lists of section 5 show (owner's request 28 Dec 2026).
+export type AdLeadRow = AdLeadFact & {
+  mobile: string; id: string; name: string; time: string; // time of arrival "HH:MM", "" = not known
+  bill: string; area: string; sheet: string; // sheet = whose calling sheet(s) the number is in
+  attempts: number; lastCall: string | null; outcome: string; status: string;
+  visitDate: string | null; result: string; quote: number; text: string; // text = Next Step + Remarks, full
+  why: string[]; // why it counts as kamzor / galat
+  chat?: number; // contact id when the number has a WhatsApp Desk chat
 };
 export type SpendFact = { date: string; source: AdSource; ad: string; spend: number };
 
@@ -112,6 +122,30 @@ export function adDate(s: string): string | null {
   m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
 }
+// The clock time in a cell or note: "12/12/2026 2:36 am" -> "02:36", "[AD Meta ad 16/12 07:08]" -> "07:08".
+export function clockTime(s: string): string {
+  const m = (s ?? "").match(/\b(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm)?/i);
+  if (!m) return "";
+  const h = m[3] ? (Number(m[1]) % 12) + (/pm/i.test(m[3]) ? 12 : 0) : Number(m[1]);
+  return h < 24 ? String(h).padStart(2, "0") + ":" + m[2] : "";
+}
+// The clock time written next to the arrival date in Remarks (same notes as arrivalFromRemarks).
+const noteTime = (t: string) => clockTime(t.match(/\[AD[^\]]*\]/i)?.[0] ?? t.match(/\b(?:meta|google|website)\s+(?:ad\s+)?(?:lead|form)\s+\d{1,2}(?:\/\d{1,2}(?:\/\d{4})?|\s+[a-z]{3,9})(?:\s+\d{4})?\s+\d{1,2}:\d{2}\s*(?:am|pm)?/i)?.[0] ?? "");
+
+// Why a lead is kamzor / galat, from the same text the junk check reads.
+const JUNK = /galat|wrong|bahar|kamzor|kiraye|fake/i;
+export function junkWhy(text: string): string[] {
+  if (!JUNK.test(text)) return [];
+  const out: string[] = [];
+  if (/galat|wrong/i.test(text)) out.push("Galat number");
+  if (/bahar/i.test(text)) out.push("Jaipur ke bahar");
+  if (/kiraye/i.test(text)) out.push("Kiraye ka ghar");
+  if (/bill kam/i.test(text)) out.push("Bill kam");
+  if (/fake/i.test(text)) out.push("Naam fake lagta hai");
+  if (/kamzor[^·|]*(service area|doori)/i.test(text)) out.push("Kamzor: service area / doori confirm karni hai");
+  return out.length ? out : ["Kamzor"];
+}
+
 const addDays = (iso: string, n: number) => new Date(Date.parse(iso + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10);
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
 
@@ -132,11 +166,11 @@ function table(rows: string[][], mark: RegExp) {
 
 // dateKind: how sure the date is. 0 = "Received" time of the form, 1 = arrival note in
 // Remarks, 2 = only the Assigned Date (the day a telecaller got it, maybe days later).
-type Lead = { mobile: string; id: string; date: string; dateKind: 0 | 1 | 2; name: string; source: AdSource; ad: string; junk: boolean; owner: string; tab: string };
+type Lead = { mobile: string; id: string; date: string; dateKind: 0 | 1 | 2; name: string; source: AdSource; ad: string; junk: boolean; owner: string; tab: string; time: string; bill: string; area: string; note: string; why: string[] };
 // Collects what the parsers drop. dupDates = "Received" of rows marked Duplicate: not a
 // new lead, but they tell when that number first wrote to us.
-export type LeadParseLog = { skip: SkipCounts; dupDates: Map<string, string> };
-export const newParseLog = (): LeadParseLog => ({ skip: { test: 0, duplicate: 0, noMobile: 0, noDate: 0 }, dupDates: new Map() });
+export type LeadParseLog = { skip: SkipCounts; dupDates: Map<string, string>; dupTimes: Map<string, string> };
+export const newParseLog = (): LeadParseLog => ({ skip: { test: 0, duplicate: 0, noMobile: 0, noDate: 0 }, dupDates: new Map(), dupTimes: new Map() });
 const LEAD_ID = /\b((?:META|WEB)-\d+)\b/i;
 
 // The ad / campaign key a spend row belongs to, matching parseAdLeads' `ad`:
@@ -155,7 +189,7 @@ export function spendKey(source: AdSource, campaign: string): string {
 export function parseAdLeads(rows: string[][], owner = "", log: LeadParseLog = newParseLog(), tab = owner): Lead[] {
   const t = table(rows, /^\s*mobile/i);
   if (!t) return [];
-  const c = { date: t.col(/^received/i), id: t.col(/lead id/i), name: t.col(/name/i), mobile: t.col(/^mobile/i), source: t.col(/^source/i), status: t.col(/status/i), msg: t.col(/message|remark/i), page: t.col(/^page/i), to: t.col(/transferred to|assigned to|telecaller/i) };
+  const c = { date: t.col(/^received/i), id: t.col(/lead id/i), name: t.col(/name/i), mobile: t.col(/^mobile/i), source: t.col(/^source/i), status: t.col(/status/i), msg: t.col(/message|remark/i), page: t.col(/^page/i), to: t.col(/transferred to|assigned to|telecaller/i), bill: t.col(/bill/i), area: t.col(/^area|^city/i), remarks: t.col(/^remark/i) };
   const out: Lead[] = [];
   for (const r of t.data) {
     if (!r.some((x) => (x ?? "").trim())) continue; // empty row
@@ -169,14 +203,18 @@ export function parseAdLeads(rows: string[][], owner = "", log: LeadParseLog = n
       : /duplicate/i.test(status) ? "duplicate" : !mobile ? "noMobile" : !date ? "noDate" : null;
     if (why) {
       log.skip[why]++;
-      if (why === "duplicate" && mobile && date && (!log.dupDates.has(mobile) || date < log.dupDates.get(mobile)!)) log.dupDates.set(mobile, date);
+      if (why === "duplicate" && mobile && date && (!log.dupDates.has(mobile) || date < log.dupDates.get(mobile)!)) {
+        log.dupDates.set(mobile, date);
+        log.dupTimes.set(mobile, clockTime(t.get(r, c.date)));
+      }
       continue;
     }
     if (!source || !date) continue; // not an ad / website row
     const tag = raw.match(/\(([^)]+)\)/)?.[1];
     const ad = source === "Meta" ? (tag ? "Meta " + tag : "Meta") : source === "Google" ? "Google ad" : "Website " + (t.get(r, c.page) || "/");
-    const junk = /galat|wrong|bahar|kamzor|kiraye|fake/i.test(status);
-    out.push({ mobile, id, date, dateKind: 0, name: t.get(r, c.name), source, ad, junk, owner: owner || t.get(r, c.to), tab });
+    const junk = JUNK.test(status);
+    out.push({ mobile, id, date, dateKind: 0, name: t.get(r, c.name), source, ad, junk, owner: owner || t.get(r, c.to), tab,
+      time: clockTime(t.get(r, c.date)), bill: t.get(r, c.bill), area: t.get(r, c.area), note: [t.get(r, c.msg), c.remarks === c.msg ? "" : t.get(r, c.remarks)].filter(Boolean).join(" | "), why: junkWhy(status) });
   }
   return out;
 }
@@ -189,7 +227,7 @@ export function parseAdLeads(rows: string[][], owner = "", log: LeadParseLog = n
 export function parseCallingLeads(rows: string[][], owner: string, today: string, log: LeadParseLog = newParseLog(), tab = owner): Lead[] {
   const t = table(rows, /^\s*mobile/i);
   if (!t) return [];
-  const c = { id: t.col(/lead id/i), name: t.col(/customer name|^name/i), mobile: t.col(/^mobile/i), remarks: t.col(/remark/i), assigned: t.col(/assigned date|aaj ki list/i), src: t.col(/kiski sheet|^source/i), status: t.col(/lead status/i), outcome: t.col(/call outcome/i) };
+  const c = { id: t.col(/lead id/i), name: t.col(/customer name|^name/i), mobile: t.col(/^mobile/i), remarks: t.col(/remark/i), assigned: t.col(/assigned date|aaj ki list/i), src: t.col(/kiski sheet|^source/i), status: t.col(/lead status/i), outcome: t.col(/call outcome/i), bill: t.col(/bill/i), area: t.col(/^area/i) };
   const out: Lead[] = [];
   for (const r of t.data) {
     const id = (t.get(r, c.id).match(LEAD_ID)?.[1] ?? "").toUpperCase();
@@ -205,9 +243,10 @@ export function parseCallingLeads(rows: string[][], owner: string, today: string
     if (!date) { log.skip.noDate++; continue; }
     const tag = (src + " " + remarks).match(/\(([A-Z]\d{1,2})\)/)?.[1];
     const ad = source === "Meta" ? (tag ? "Meta " + tag : "Meta") : source === "Google" ? "Google ad" : "Website /";
-    const junk = /galat|wrong|bahar|kamzor|kiraye|fake/i.test(t.get(r, c.status) + " " + t.get(r, c.outcome) + " " + remarks);
+    const junkText = t.get(r, c.status) + " " + t.get(r, c.outcome) + " " + remarks;
+    const junk = JUNK.test(junkText);
     const who = src.match(/·\s*([^·]+?)\s+ki sheet/i)?.[1]?.trim() || owner;
-    out.push({ mobile, id, date, dateKind: arrived ? 1 : 2, name, source, ad, junk, owner: who, tab });
+    out.push({ mobile, id, date, dateKind: arrived ? 1 : 2, name, source, ad, junk, owner: who, tab, time: arrived ? noteTime(remarks) : "", bill: t.get(r, c.bill), area: t.get(r, c.area), note: "", why: junkWhy(junkText) });
   }
   return out;
 }
@@ -218,7 +257,7 @@ export function parseCallingLeads(rows: string[][], owner: string, today: string
 // date (Received > Remarks note > Assigned; earliest of equals) with its source / ad,
 // junk if any row says so, the first owner found.
 const firstName = (s: string) => (s ?? "").toLowerCase().normalize("NFKC").match(/[\p{L}]+/u)?.[0] ?? "";
-export function mergeLeads(all: Lead[], dupDates: Map<string, string> = new Map()) {
+export function mergeLeads(all: Lead[], dupDates: Map<string, string> = new Map(), dupTimes: Map<string, string> = new Map()) {
   const leads: (Lead & { tabs: Set<string> })[] = [];
   const byMobile = new Map<string, Lead & { tabs: Set<string> }>(), byId = new Map<string, Lead & { tabs: Set<string> }>();
   const clash: string[] = [];
@@ -240,20 +279,26 @@ export function mergeLeads(all: Lead[], dupDates: Map<string, string> = new Map(
     merged++;
     hit.tabs.add(l.tab);
     byMobile.set(l.mobile, hit);
-    if (l.dateKind < hit.dateKind || (l.dateKind === hit.dateKind && l.date < hit.date)) Object.assign(hit, { date: l.date, dateKind: l.dateKind, source: l.source, ad: l.ad, name: hit.name || l.name });
+    if (l.date === hit.date) hit.time ||= l.time;
+    if (l.dateKind < hit.dateKind || (l.dateKind === hit.dateKind && l.date < hit.date)) Object.assign(hit, { date: l.date, time: l.time || (l.date === hit.date ? hit.time : ""), dateKind: l.dateKind, source: l.source, ad: l.ad, name: hit.name || l.name });
     hit.junk ||= l.junk;
     hit.owner ||= l.owner;
     hit.id ||= l.id;
+    hit.bill ||= l.bill;
+    hit.area ||= l.area;
+    if (!hit.note.includes(l.note)) hit.note = [hit.note, l.note].filter(Boolean).join(" | ");
+    hit.why = [...new Set([...hit.why, ...l.why])];
   }
   // A "Duplicate" row's Received time is a real arrival of that number.
   for (const l of leads) {
     const d = dupDates.get(l.mobile);
-    if (d && (l.dateKind > 0 || d < l.date)) Object.assign(l, { date: d, dateKind: 0 });
+    if (d && (l.dateKind > 0 || d < l.date)) Object.assign(l, { date: d, dateKind: 0, time: dupTimes.get(l.mobile) ?? "" });
   }
   return { leads, merged, clash };
 }
 
-type Calling = { called: string | null; connected: boolean; qualified: boolean; meeting: boolean; wrong: boolean; meetingDate: string | null; by: string };
+type Calling = { called: string | null; connected: boolean; qualified: boolean; meeting: boolean; wrong: boolean; meetingDate: string | null; by: string; rows: CallDetail[] };
+type CallDetail = { by: string; date: string | null; attempt: number; outcome: string; status: string; remarks: string; bill: string; area: string };
 const first = (a: string | null, b: string | null) => [a, b].filter(Boolean).sort()[0] ?? null;
 // Best state of each mobile number across all telecallers' "Meri Calling" tabs
 // (and Tushar's "Website Leads" tab in the Sales sheet, which has the same columns).
@@ -263,7 +308,7 @@ export function callingByMobile(sheets: string[][][], names: string[] = []): Map
   sheets.forEach((rows, si) => {
     const t = table(rows, /^\s*mobile/i);
     if (!t) return;
-    const c = { call: t.col(/^call date/i), mobile: t.col(/^mobile/i), outcome: t.col(/call outcome/i), status: t.col(/lead status/i), visit: t.col(/visit \/ meeting date|meeting date/i) };
+    const c = { call: t.col(/^call date/i), mobile: t.col(/^mobile/i), outcome: t.col(/call outcome/i), status: t.col(/lead status/i), visit: t.col(/visit \/ meeting date|meeting date/i), attempt: t.col(/attempt/i), remarks: t.col(/^remark/i), bill: t.col(/bill/i), area: t.col(/^area/i) };
     for (const r of t.data) {
       const mob = m10(t.get(r, c.mobile));
       if (mob.length < 10) continue;
@@ -274,6 +319,7 @@ export function callingByMobile(sheets: string[][][], names: string[] = []): Map
       const cur: Calling = {
         called, connected: /^connected/i.test(t.get(r, c.outcome)), qualified: meeting || st === "hot" || st === "warm", meeting, wrong: /wrong/i.test(t.get(r, c.outcome) + st),
         meetingDate: meeting ? visitDate ?? called : null, by: names[si] ?? "",
+        rows: [{ by: names[si] ?? "", date: called, attempt: num(t.get(r, c.attempt)), outcome: t.get(r, c.outcome), status: t.get(r, c.status), remarks: t.get(r, c.remarks), bill: t.get(r, c.bill), area: t.get(r, c.area) }],
       };
       const old = map.get(mob);
       map.set(mob, old ? {
@@ -281,6 +327,7 @@ export function callingByMobile(sheets: string[][][], names: string[] = []): Map
         connected: old.connected || cur.connected, qualified: old.qualified || cur.qualified, meeting: old.meeting || cur.meeting, wrong: old.wrong || cur.wrong,
         meetingDate: first(old.meetingDate, cur.meetingDate),
         by: cur.by && cur.called && (!old.called || cur.called < old.called) ? cur.by : old.by || cur.by, // whoever called first
+        rows: [...old.rows, ...cur.rows],
       } : cur);
     }
   });
@@ -288,12 +335,13 @@ export function callingByMobile(sheets: string[][][], names: string[] = []): Map
 }
 
 // entry = the number has any Field Visits row; noResult = earliest visit date whose Result is still empty.
-type Field = { visit: boolean; order: boolean; kw: number; entry: boolean; by: string; noResult: string | null };
+type Field = { visit: boolean; order: boolean; kw: number; entry: boolean; by: string; noResult: string | null; rows: VisitDetail[] };
+type VisitDetail = { date: string | null; by: string; result: string; quote: number; next: string; remarks: string; area: string };
 // Columns of "Field Visits" by header name (header row = the one starting "Visit Date").
 function fieldTable(fv: string[][]) {
   const t = table(fv, /^visit date/i);
   if (!t) return null;
-  const c = { mobile: t.col(/^mobile/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), remarks: t.col(/^remarks?/i) };
+  const c = { mobile: t.col(/^mobile/i), res: t.col(/^result/i), kw: t.col(/system size|^kw\b|\(kw\)/i), date: t.col(/^visit date/i), by: t.col(/done by/i), cust: t.col(/customer/i), remarks: t.col(/^remarks?/i), quote: t.col(/quote/i), next: t.col(/next step/i), area: t.col(/^area/i) };
   const kwOf = (r: string[]) => orderKw(t.get(r, c.kw));
   return { ...t, c, kwOf };
 }
@@ -307,12 +355,13 @@ export function visitsByMobile(fv: string[][]): Map<string, Field> {
     const mob = m10(t.get(r, c.mobile));
     if (mob.length < 10) continue;
     const res = t.get(r, c.res);
-    const old = map.get(mob) ?? { visit: false, order: false, kw: 0, entry: true, by: "", noResult: null };
+    const old = map.get(mob) ?? { visit: false, order: false, kw: 0, entry: true, by: "", noResult: null, rows: [] };
     const order = /order/i.test(res);
     const date = adDate(t.get(r, c.date));
     map.set(mob, {
       visit: old.visit || (!!res && !/no.?show|cancel/i.test(res)), order: old.order || order, kw: old.kw + (order ? t.kwOf(r) : 0),
       entry: true, by: t.get(r, c.by) || old.by, noResult: !res && date ? first(old.noResult, date) : old.noResult,
+      rows: [...old.rows, { date, by: t.get(r, c.by), result: res, quote: num(t.get(r, c.quote)), next: t.get(r, c.next), remarks: t.get(r, c.remarks), area: t.get(r, c.area) }],
     });
   }
   return map;
@@ -365,6 +414,69 @@ export function parseSpend(rows: string[][]): { date: string; source: AdSource; 
     .filter((x): x is { date: string; source: AdSource; campaign: string; spend: number } => !!x.date && !!x.source && x.spend > 0);
 }
 
+// ---------- the click-lists of section 5 (owner's request 28 Dec 2026) ----------
+// One rule per number. addFact() counts with these and adsFilter() lists with these,
+// so a tile and the list behind it can never disagree.
+const IS = {
+  leads: () => true,
+  junk: (x: AdLeadFact) => x.junk,
+  called: (x: AdLeadFact) => !!x.called,
+  connected: (x: AdLeadFact) => x.connected,
+  qualified: (x: AdLeadFact) => x.qualified,
+  meetings: (x: AdLeadFact) => x.meeting,
+  visits: (x: AdLeadFact) => x.visit,
+  orders: (x: AdLeadFact) => x.order,
+  noKw: (x: AdLeadFact) => x.order && !x.kw,
+  // between two tiles: reached the first, not the second
+  notCalled: (x: AdLeadFact) => !x.called,
+  notConnected: (x: AdLeadFact) => !!x.called && !x.connected,
+  notQualified: (x: AdLeadFact) => x.connected && !x.qualified,
+  noMeeting: (x: AdLeadFact) => x.qualified && !x.meeting,
+  noOrder: (x: AdLeadFact) => x.meeting && !x.order,
+  // reached the second without the first (why a gap can be more than the plain subtraction)
+  qualifiedNotConnected: (x: AdLeadFact) => x.qualified && !x.connected,
+  // "Ad leads jinhe call nahi hui": last 14 days (not only this month), kamzor / galat left out
+  uncalled: (x: AdLeadFact) => !x.called && !x.junk,
+};
+export type AdBucket = keyof typeof IS;
+export type AdPick = { bucket: AdBucket; source?: AdSource; ad?: string };
+export function inPick(x: AdLeadFact, p: AdPick, today: string): boolean {
+  const when = p.bucket === "uncalled" ? x.date >= addDays(today, -14) : x.date.slice(0, 7) === today.slice(0, 7);
+  return when && (!p.source || x.source === p.source) && (!p.ad || x.ad === p.ad) && IS[p.bucket](x);
+}
+export const adsFilter = <T extends AdLeadFact>(rows: T[], p: AdPick, today: string): T[] => rows.filter((x) => inPick(x, p, today));
+// The rows section 5 can list: this month's leads + the uncalled ones of the last 14 days.
+export const screenLeads = (facts: AdLeadRow[], today: string) => facts.filter((x) => inPick(x, { bucket: "leads" }, today) || inPick(x, { bucket: "uncalled" }, today));
+
+// "Connected", or "Connected (Priyanshi), Not answered (Tushar)" when the sheets differ.
+function perSheet(rows: { by: string; v: string }[]): string {
+  const has = rows.filter((r) => r.v);
+  const vals = [...new Set(has.map((r) => r.v))];
+  return vals.length < 2 ? vals[0] ?? "" : vals.map((v) => `${v} (${[...new Set(has.filter((r) => r.v === v).map((r) => r.by || "?"))].join(", ")})`).join(", ");
+}
+function leadDetail(l: Lead, cl: Calling | undefined, fv: Field | undefined) {
+  const calls = [...(cl?.rows ?? [])].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "")); // newest call first
+  const visits = [...(fv?.rows ?? [])].sort((a, b) => (b.date ?? "").localeCompare(a.date ?? ""));
+  const pick = (v: string[]) => v.find(Boolean) ?? "";
+  const lines: string[] = [];
+  for (const v of visits) {
+    if (v.next) lines.push("Next Step: " + v.next);
+    if (v.remarks) lines.push("Field Visits: " + v.remarks);
+  }
+  for (const r of calls) if (r.remarks && !lines.some((x) => x.endsWith(": " + r.remarks))) lines.push(`${r.by || "Calling"}: ${r.remarks}`);
+  if (l.note) lines.push("Form: " + l.note);
+  const outside = (l.junk || !!cl?.wrong) && [l.area, ...calls.map((r) => r.area)].some((a) => /bahar/i.test(a));
+  return {
+    mobile: l.mobile, id: l.id, name: l.name, time: l.time,
+    bill: pick([l.bill, ...calls.map((r) => r.bill)]), area: pick([l.area, ...calls.map((r) => r.area), ...visits.map((v) => v.area)].map((a) => (/^\([^)]*\)$/.test(a) ? "" : a))), // "(Google ad)" is not an area
+    sheet: [...new Set(calls.map((r) => r.by).filter(Boolean))].join(", ") || l.owner || l.tab,
+    attempts: Math.max(0, ...calls.map((r) => r.attempt || (r.date ? 1 : 0))), lastCall: calls[0]?.date ?? null,
+    outcome: perSheet(calls.map((r) => ({ by: r.by, v: r.outcome }))), status: perSheet(calls.map((r) => ({ by: r.by, v: r.status }))),
+    visitDate: visits[0]?.date ?? cl?.meetingDate ?? null, result: [...new Set(visits.map((v) => v.result).filter(Boolean))].join(", "), quote: visits.find((v) => v.quote)?.quote ?? 0,
+    text: lines.join("\n"), why: [...new Set([...l.why, ...(outside ? ["Jaipur ke bahar"] : []), ...(cl?.wrong ? ["Galat number"] : [])])],
+  };
+}
+
 // leadOwners[i] = telecaller whose "Website Leads" tab leadTabs[i] is ("" = main sheet);
 // callingNames[i] = telecaller whose "Meri Calling" calling[i] is.
 // callingLeadTabs = calling-style tabs that are also an ad-lead source (Tushar's "Website Leads").
@@ -378,7 +490,7 @@ export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]
   });
   const tusharTab = input.callingLeadTabs?.[0];
   for (const tab of input.callingLeadTabs ?? []) all.push(...parseCallingLeads(tab.rows, tab.owner, today, log, `${tab.owner} ki tab`));
-  const { leads: unique, merged, clash } = mergeLeads(all, log.dupDates);
+  const { leads: unique, merged, clash } = mergeLeads(all, log.dupDates, log.dupTimes);
   const byMobile = new Map(unique.map((l) => [l.mobile, l]));
   const calls = callingByMobile(input.calling, input.callingNames);
   const visits = visitsByMobile(input.fieldVisits);
@@ -419,38 +531,26 @@ export function adsReport(input: { leadTabs: string[][][]; calling: string[][][]
     daily.set(d, { date: d, Meta: 0, Google: 0, Website: 0 });
   }
   const uncalled: AdsReport["uncalled"] = [];
-  const facts: AdLeadFact[] = [];
-  const add = (f: AdFunnel, l: Lead, cl: Calling | undefined, fv: Field | undefined) => {
-    f.leads++;
-    if (l.junk || cl?.wrong) f.junk++;
-    if (cl?.called) f.called++;
-    if (cl?.connected) f.connected++;
-    if (cl?.qualified) f.qualified++;
-    if (cl?.meeting || fv?.visit) f.meetings++;
-    if (fv?.visit) f.visits++;
-    if (fv?.order) {
-      f.orders++;
-      f.kw += fv.kw;
-      if (!fv.kw) f.noKw++;
-    }
-  };
+  const facts: AdLeadRow[] = [];
   for (const l of byMobile.values()) {
     const cl = calls.get(l.mobile), fv = visits.get(l.mobile);
-    facts.push({
+    const x: AdLeadRow = {
       date: l.date, source: l.source, ad: l.ad, by: cl?.by || l.owner, junk: l.junk || !!cl?.wrong, called: cl?.called ?? null, connected: !!cl?.connected, qualified: !!cl?.qualified,
       meeting: !!(cl?.meeting || fv?.visit), meetingDate: cl?.meetingDate ?? null, fvEntry: !!fv?.entry, visit: !!fv?.visit, noResult: fv?.noResult ?? null, consultant: fv?.by ?? "",
       order: !!fv?.order, kw: fv?.order ? fv.kw : 0,
-    });
+      ...leadDetail(l, cl, fv),
+    };
+    facts.push(x);
     const d = daily.get(l.date);
     if (d) d[l.source]++;
-    if (!cl?.called && !l.junk && l.date >= addDays(today, -14)) uncalled.push({ date: l.date, name: l.name, source: l.source, ad: l.ad, days: daysBetween(l.date, today) });
+    if (inPick(x, { bucket: "uncalled" }, today)) uncalled.push({ date: l.date, name: l.name, source: l.source, ad: l.ad, days: daysBetween(l.date, today) });
     if (l.date.slice(0, 7) !== month) continue;
     const s = bySource.get(l.source)!;
-    add(s, l, cl, fv);
+    addFact(s, x);
     if (cl?.called) s.speed.push(Math.max(0, daysBetween(l.date, cl.called)));
     const key = l.source + "|" + l.ad;
     if (!byAd.has(key)) byAd.set(key, { ...zero(), source: l.source, ad: l.ad, spend: 0, costPerMeeting: null });
-    add(byAd.get(key)!, l, cl, fv);
+    addFact(byAd.get(key)!, x);
   }
 
   const spendMonth = new Map<AdSource, number>();
@@ -555,18 +655,8 @@ export function trend(cur: number | null, prev: number | null): Trend {
 
 const zeroFunnel = (): AdFunnel => ({ leads: 0, junk: 0, called: 0, connected: 0, qualified: 0, meetings: 0, visits: 0, orders: 0, kw: 0, noKw: 0 });
 function addFact(f: AdFunnel, x: AdLeadFact) {
-  f.leads++;
-  if (x.junk) f.junk++;
-  if (x.called) f.called++;
-  if (x.connected) f.connected++;
-  if (x.qualified) f.qualified++;
-  if (x.meeting) f.meetings++;
-  if (x.visit) f.visits++;
-  if (x.order) {
-    f.orders++;
-    f.kw += x.kw;
-    if (!x.kw) f.noKw++;
-  }
+  for (const k of ["leads", "junk", "called", "connected", "qualified", "meetings", "visits", "orders", "noKw"] as const) if (IS[k](x)) f[k]++;
+  if (x.order) f.kw += x.kw;
 }
 const finish = (f: AdFunnel, start: string, end: string, spend: number, today: string): WeekRow => ({
   ...f, kw: Math.round(f.kw * 10) / 10, start, end, spend: Math.round(spend),

@@ -1,6 +1,7 @@
 "use client";
 import { ReactNode, useEffect, useState } from "react";
 import { Card, inputCls, useLoad } from "@/components/ui";
+import { AD_SOURCES, AdLeadRow } from "@/lib/ads";
 import {
   CallRow, FvRow, ISO, Range, TcReview, TlReview, UNCLEAR, byName, daysBetween, flagsOf, FLAGS, notClosedList, reviewRanges, tcFilter, tlFilter,
 } from "@/lib/review";
@@ -10,7 +11,8 @@ import {
 // SAME function that counted it (lib/review.ts), so the two always agree.
 
 type Data = { today: string; range: Range; tl: TlReview; tc: (TcReview & { error?: string }) | null; telecallers: string[]; fvError: string | null };
-type Open = { title: string; fv?: FvRow[]; calls?: CallRow[] };
+// ads = leads of "5. Ads" on the Dashboard view (page.tsx); why = show the "Kyun kamzor" column.
+export type Open = { title: string; note?: ReactNode; fv?: FvRow[]; calls?: CallRow[]; ads?: AdLeadRow[]; why?: boolean };
 
 const inr = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
 const dm = (iso: string | null) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "—");
@@ -235,8 +237,13 @@ function TcScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
 // ---------------- lists ----------------
 const sortFv = (rows: FvRow[]) => [...rows].sort((a, b) => b.date.localeCompare(a.date) || b.quote - a.quote);
 
-function ListOverlay({ o, today, onClose }: { o: Open; today: string; onClose: () => void }) {
-  const n = o.fv?.length ?? o.calls?.length ?? 0;
+export function ListOverlay({ o, today, onClose }: { o: Open; today: string; onClose: () => void }) {
+  const n = o.fv?.length ?? o.calls?.length ?? o.ads?.length ?? 0;
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [onClose]);
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-3 md:p-8" onClick={onClose}>
       <div className="max-h-full w-full max-w-7xl overflow-auto rounded-2xl bg-white p-4 shadow-xl md:p-5" onClick={(e) => e.stopPropagation()}>
@@ -244,7 +251,8 @@ function ListOverlay({ o, today, onClose }: { o: Open; today: string; onClose: (
           <h2 className="flex-1 text-base font-semibold">{o.title} <span className="font-normal text-mute">({n})</span></h2>
           <button onClick={onClose} className="rounded-md px-2 py-1 text-mute hover:bg-canvas" aria-label="Band karein">✕</button>
         </div>
-        {o.fv ? <FvTable rows={o.fv} today={today} /> : <CallTable rows={o.calls ?? []} />}
+        {o.note ? <p className="-mt-2 mb-3 text-xs text-mute">{o.note}</p> : null}
+        {o.ads ? <AdTable rows={o.ads} why={o.why} file={o.title} /> : o.fv ? <FvTable rows={o.fv} today={today} /> : <CallTable rows={o.calls ?? []} />}
       </div>
     </div>
   );
@@ -315,6 +323,87 @@ function CallTable({ rows }: { rows: CallRow[] }) {
   );
 }
 
+type AdCol = { h: string; v: (r: AdLeadRow) => string | number; cell?: (r: AdLeadRow) => ReactNode; cls?: string };
+const dmy = (iso: string | null) => (iso ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}` : "");
+const AD_COLS: AdCol[] = [
+  { h: "Lead aayi", v: (r) => `${r.date} ${r.time}`.trim(), cell: (r) => `${dm(r.date)} ${r.time}`, cls: "whitespace-nowrap tabular-nums" },
+  { h: "Naam", v: (r) => r.name, cell: (r) => <><div className="font-medium">{r.name || "—"}</div>{r.chat ? <a href={`/inbox?chat=${r.chat}`} target="_blank" rel="noreferrer" className="text-xs text-brand underline">WhatsApp chat</a> : null}</> },
+  { h: "Mobile", v: (r) => r.mobile, cell: (r) => <a href={`tel:+91${r.mobile}`} className="text-brand underline">{r.mobile}</a>, cls: "whitespace-nowrap tabular-nums" },
+  { h: "Source", v: (r) => r.source },
+  { h: "Ad", v: (r) => r.ad, cls: "whitespace-nowrap" },
+  { h: "Bill", v: (r) => r.bill },
+  { h: "Area", v: (r) => r.area, cls: "min-w-[110px]" },
+  { h: "Kiski sheet", v: (r) => r.sheet },
+  { h: "Call (kitni try)", v: (r) => (r.called ? r.attempts : 0), cell: (r) => (r.called ? r.attempts : <span className="text-accent">nahi hui</span>), cls: "whitespace-nowrap tabular-nums" },
+  { h: "Aakhri call", v: (r) => r.lastCall ?? "", cell: (r) => dm(r.lastCall), cls: "whitespace-nowrap tabular-nums" },
+  { h: "Outcome", v: (r) => r.outcome, cls: "min-w-[110px]" },
+  { h: "Lead Status", v: (r) => r.status, cls: "min-w-[110px]" },
+  { h: "Meeting / visit", v: (r) => r.visitDate ?? "", cell: (r) => dm(r.visitDate), cls: "whitespace-nowrap tabular-nums" },
+  { h: "Kaun gaya", v: (r) => r.consultant },
+  { h: "Result", v: (r) => r.result, cls: "min-w-[100px]" },
+  { h: "kW", v: (r) => r.kw, cell: (r) => r.kw || (r.order ? <span className="text-accent">khaali</span> : "—"), cls: "tabular-nums" },
+  { h: "Quote", v: (r) => r.quote, cell: (r) => (r.quote ? inr(r.quote) : "—"), cls: "whitespace-nowrap tabular-nums" },
+  { h: "Next Step / Remarks", v: (r) => r.text, cls: "min-w-[320px] max-w-[460px] whitespace-pre-wrap break-words text-xs text-slate-600" },
+];
+const WHY_COL: AdCol = { h: "Kyun kamzor", v: (r) => r.why.join(", "), cls: "min-w-[140px] text-accent" };
+
+// CSV cell: quoted; text that a spreadsheet would run as a formula gets a ' in front.
+const csvCell = (v: string | number) => `"${(typeof v === "string" && /^[=+\-@\t\r]/.test(v) ? "'" + v : String(v)).replace(/"/g, '""')}"`;
+
+function AdTable({ rows, why, file }: { rows: AdLeadRow[]; why?: boolean; file: string }) {
+  const [search, setSearch] = useState("");
+  const [src, setSrc] = useState("");
+  const [sort, setSort] = useState({ h: "Lead aayi", desc: true });
+  const cols = why ? [...AD_COLS.slice(0, 5), WHY_COL, ...AD_COLS.slice(5)] : AD_COLS;
+  const col = cols.find((c) => c.h === sort.h) ?? cols[0];
+  const s = search.trim().toLowerCase(), digits = s.replace(/\D/g, "");
+  const shown = rows
+    .filter((r) => (!src || r.source === src) && (!s || r.name.toLowerCase().includes(s) || (!!digits && r.mobile.includes(digits.length > 10 ? digits.slice(-10) : digits))))
+    .sort((a, b) => {
+      const x = col.v(a), y = col.v(b);
+      return (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y))) * (sort.desc ? -1 : 1);
+    });
+  function download() {
+    const val = (c: AdCol, r: AdLeadRow) => (c.h === "Lead aayi" ? `${dmy(r.date)} ${r.time}`.trim() : c.h === "Aakhri call" ? dmy(r.lastCall) : c.h === "Meeting / visit" ? dmy(r.visitDate) : c.v(r));
+    const csv = "\uFEFF" + [cols.map((c) => csvCell(c.h)), ...shown.map((r) => cols.map((c) => csvCell(val(c, r))))].map((l) => l.join(",")).join("\r\n");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.download = file.replace(/[^\p{L}\p{N}]+/gu, "-") + ".csv";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+  if (!rows.length) return <p className="text-sm text-mute">Koi lead nahi.</p>;
+  return (
+    <>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <input className={inputCls + " max-w-56"} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Naam / mobile" aria-label="Naam ya mobile se dhoondein" />
+        <Chip on={!src} onClick={() => setSrc("")}>Sab</Chip>
+        {AD_SOURCES.filter((x) => rows.some((r) => r.source === x)).map((x) => <Chip key={x} on={src === x} onClick={() => setSrc(x)}>{x}</Chip>)}
+        {shown.length !== rows.length ? <span className="text-xs text-mute">{shown.length} / {rows.length} dikh rahi hain</span> : null}
+        <button onClick={download} className="ml-auto rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-canvas">CSV download</button>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[1700px] text-sm">
+          <thead className="text-left text-xs text-mute">
+            <tr>{cols.map((c) => (
+              <th key={c.h} className="whitespace-nowrap py-2 pr-3 font-medium" aria-sort={sort.h === c.h ? (sort.desc ? "descending" : "ascending") : undefined}>
+                <button className="hover:text-brand" onClick={() => setSort({ h: c.h, desc: sort.h === c.h ? !sort.desc : false })}>{c.h}{sort.h === c.h ? (sort.desc ? " ↓" : " ↑") : ""}</button>
+              </th>
+            ))}</tr>
+          </thead>
+          <tbody>
+            {shown.map((r) => (
+              <tr key={r.mobile} className="border-t border-line align-top">
+                {cols.map((c) => <td key={c.h} className={`py-2 pr-3 ${c.cls ?? ""}`}>{c.cell ? c.cell(r) : c.v(r) || "—"}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
 // ---------------- small pieces ----------------
 function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
@@ -339,7 +428,7 @@ function Table({ head, children }: { head: string[]; children: ReactNode }) {
   );
 }
 
-function Num({ n, onClick, bad }: { n: number; onClick: () => void; bad?: boolean }) {
+export function Num({ n, onClick, bad }: { n: number; onClick: () => void; bad?: boolean }) {
   if (!n) return <span className="tabular-nums text-mute">0</span>;
   return <button onClick={onClick} className={`tabular-nums underline decoration-dotted underline-offset-2 hover:text-brand ${bad ? "font-semibold text-accent" : ""}`}>{n}</button>;
 }

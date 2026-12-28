@@ -1,5 +1,5 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
-import { AdLeadFact, SpendFact, adDate, adRanges, adsReport, adSource, arrivalFromRemarks, costPer, leadMobile, orderDate, orderKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
+import { AD_SOURCES, AdBucket, AdLeadFact, SpendFact, adDate, adRanges, adsFilter, adsReport, clockTime, junkWhy, screenLeads, adSource, arrivalFromRemarks, costPer, leadMobile, orderDate, orderKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
 import { adsMoney, changePlatforms, ledgerPlatform } from "../src/lib/adsMoney";
 import { adArrival, notClosedList, parseCalling, parseFieldVisits, reasonGroups, reasonText, reviewRanges, sourceOf, speedOf, tcFilter, tcReview, tlFilter, tlReview } from "../src/lib/review";
@@ -154,6 +154,22 @@ eq("daily leads today", ad.daily[29], { date: today, Meta: 0, Google: 1, Website
 eq("spend daily 5 Dec", ad.spendDaily.find((d) => d.date === "2026-12-05"), { date: "2026-12-05", Meta: 150, Google: 400 });
 eq("total", [ad.total.leads, ad.total.spend, ad.spendTab, ad.spendRows], [5, 700, true, 3]);
 eq("no spend tab", adsReport({ leadTabs: [webSheet], calling: [], fieldVisits: [], spend: null }, today).spendTab, false);
+// ---------- click-lists of section 5 (28 Dec 2026): every number = the rows of its list ----------
+{
+  const rows = screenLeads(ad.facts!, today);
+  const n = (bucket: AdBucket, source?: (typeof AD_SOURCES)[number], name?: string) => new Set(adsFilter(rows, { bucket, source, ad: name }, today).map((x) => x.mobile)).size;
+  const KEYS = ["leads", "junk", "called", "connected", "qualified", "meetings", "visits", "orders", "noKw"] as const;
+  eq("lists: funnel tiles = list rows", KEYS.map((k) => n(k)), KEYS.map((k) => ad.total[k]));
+  eq("lists: Meta / Google / Website cards = list rows", ad.month.map((m) => KEYS.map((k) => n(k, m.source))), ad.month.map((m) => KEYS.map((k) => m[k])));
+  eq("lists: ad-wise rows = list rows", ad.ads.map((a) => n("leads", a.source, a.ad)), ad.ads.map((a) => a.leads));
+  eq("lists: gap 'call nahi hui' = leads - called; uncalled box = its list", [n("notCalled"), n("uncalled")], [ad.total.leads - ad.total.called, ad.uncalled.length]);
+  eq("lists: gap 'qualified nahi' = connected - qualified + qualified without Connected", n("notQualified"), ad.total.connected - ad.total.qualified + n("qualifiedNotConnected"));
+  const o = adsFilter(rows, { bucket: "orders" }, today)[0];
+  eq("lists: order row details", [o.name, o.mobile, o.time, o.ad, o.area, o.lastCall, o.outcome, o.status, o.visitDate, o.consultant, o.result, o.kw, o.quote], ["Mahesh", "9782570095", "19:29", "Meta B2", "302017", "2026-12-05", "Connected", "Meeting fixed", "2026-12-06", "Tushar", "Order", 5, 290000]);
+  eq("lists: last month's lead is not sent to the page", rows.some((x) => x.date < "2026-12-01" && !!x.called), false);
+  eq("clockTime", ["22/11/2026 2:36 am", "12/12/2026 12:05 AM", "28 Nov 9:55 PM", "03/12/2026 08:52", "03/12/2026"].map(clockTime), ["02:36", "00:05", "21:55", "08:52", ""]);
+  eq("junkWhy", [junkWhy("Apna ghar: Nahi / kiraye ka · Quality: Kamzor – pehle service area/doori confirm karo"), junkWhy("Galat number – dialer mein nahi"), junkWhy("Quality: Achhi")], [["Kiraye ka ghar", "Kamzor: service area / doori confirm karni hai"], ["Galat number"], []]);
+}
 const rep2 = { ...rep, ads: ad } as unknown as DirectorReport;
 eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.startsWith("1 ad leads ko 1 din")), true);
 

@@ -1,8 +1,9 @@
 import { q } from "@/db";
 import { ApiError, route } from "@/lib/api";
-import { ISO_DAY, adRanges, weeklyAds } from "@/lib/ads";
+import { ISO_DAY, adRanges, screenLeads, weeklyAds } from "@/lib/ads";
 import { canSeeDirector, DirectorReport, getDirectorConfig, getDirectorReport, getReviewData, sheetId, Targets, todayIst } from "@/lib/director";
 import { ISO, Range, inRange, reviewRanges, tcFilter, tcReview, tlReview } from "@/lib/review";
+import type { AdLeadRow } from "@/lib/ads";
 import { logEvent } from "@/lib/messaging";
 import { setSetting } from "@/lib/settings";
 
@@ -15,25 +16,34 @@ export const GET = route(async ({ user, url }) => {
   if (sp.get("part") === "review") return reviewPart(sp);
   let report = await getDirectorReport(sp.get("fresh") === "1");
   if ((report.ads && !report.ads.check) || (report.ads && report.adsMoney === undefined)) report = await getDirectorReport(true); // cache from before the "Data ki jaanch" strip / "Ads ka Paisa" box
+  if (report.ads && report.ads.facts?.[0]?.mobile === undefined && (report.ads.facts?.length || !report.ads.facts)) report = await getDirectorReport(true); // cache from before the click-lists
   const admin = user.role === "admin";
   const wantWeekly = admin && (sp.has("from") || sp.has("to") || sp.get("part") === "weekly");
-  if (wantWeekly && report.ads && !report.ads.facts) report = await getDirectorReport(true); // cache from before the weekly box
   const weekly = wantWeekly && report.ads ? weeklyFor(report, sp.get("from"), sp.get("to")) : null;
   if (sp.get("part") === "weekly") return { weekly };
-  if (!admin) return { report: slim(report, false) };
+  if (!admin) return { report: await slim(report, false) };
   const config = await getDirectorConfig();
   const managers = await q("SELECT id, name, email FROM users WHERE role = 'manager' AND active ORDER BY name");
-  return { report: slim(report), config, managers, weekly };
+  return { report: await slim(report), config, managers, weekly };
 }, "agent", { manager: true });
 
-// The per-lead facts stay on the server; a manager does not get "Ads ka Paisa".
-function slim(r: DirectorReport, admin = true): DirectorReport {
+// The leads behind the numbers of "5. Ads" go in the SAME answer as the numbers, so a tile
+// and its list are always one snapshot. `chat` = contact id when WhatsApp Desk has a chat.
+async function withChats(facts: AdLeadRow[], today: string): Promise<AdLeadRow[]> {
+  const rows = screenLeads(facts, today);
+  if (!rows.length) return [];
+  const chats = await q<{ id: number; wa_id: string }>("SELECT id, wa_id FROM contacts WHERE last_message_at IS NOT NULL AND wa_id = ANY($1)", [rows.map((r) => "91" + r.mobile)]);
+  const byMobile = new Map(chats.map((c) => [c.wa_id.slice(-10), c.id]));
+  return rows.map((r) => (byMobile.has(r.mobile) ? { ...r, chat: byMobile.get(r.mobile) } : r));
+}
+
+// The facts of other months stay on the server; a manager does not get "Ads ka Paisa".
+async function slim(r: DirectorReport, admin = true): Promise<DirectorReport> {
   if (!admin) r = { ...r, adsMoney: null }; // "Ads ka Paisa" is admin only
   if (!r.ads) return r;
-  const { facts: _f, spendFacts: _s, ...ads } = r.ads;
-  void _f;
+  const { facts, spendFacts: _s, ...ads } = r.ads;
   void _s;
-  return { ...r, ads };
+  return { ...r, ads: { ...ads, leads: await withChats(facts ?? [], r.today) } };
 }
 
 // "TL Review" + "Telecaller Review" (?part=review&from=&to=&tc=Priyanshi). Admin + allowed managers.

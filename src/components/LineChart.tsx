@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { ReactNode, useEffect, useRef, useState } from "react";
 
 // Small dependency-free line chart for the Director dashboard: one y-axis,
 // 2px lines, recessive grid, legend (2+ series) plus end labels, and a
@@ -120,24 +120,41 @@ const trim = (s: string) => (s.length > 9 ? s.slice(0, 8) + "…" : s);
 
 // The sales flow as one line of steps: each step's number, and the % that
 // moved on from the step before. Weakest hand-off is highlighted.
-export function FlowLine({ steps }: { steps: { label: string; value: number; sub?: string }[] }) {
+// onClick on a step / its gap (the ones lost since the step before) opens the list behind it.
+export type FlowStep = { label: string; value: number; sub?: ReactNode; onClick?: () => void; gap?: { n: number; label: string; onClick: () => void } };
+export function FlowLine({ steps }: { steps: FlowStep[] }) {
   const rates = steps.map((s, i) => (i && steps[i - 1].value ? Math.round((s.value / steps[i - 1].value) * 100) : null));
   const valid = rates.filter((r): r is number => r !== null);
   const worst = valid.length > 1 ? Math.min(...valid) : null;
   return (
     <div className="overflow-x-auto">
-      <div className="flex min-w-[640px] items-center">
+      <div className={`flex items-center ${steps.some((s) => s.gap) ? "min-w-[960px]" : "min-w-[640px]"}`}>
         {steps.map((s, i) => (
           <div key={s.label} className="flex flex-1 items-center">
             {i ? (
-              <div className="flex w-16 shrink-0 flex-col items-center">
+              <div className={`flex shrink-0 flex-col items-center ${s.gap ? "w-24" : "w-16"}`}>
                 <span className={`text-[11px] font-semibold tabular-nums ${rates[i] === worst ? "text-accent" : "text-mute"}`}>{rates[i] === null ? "—" : rates[i] + "%"}</span>
                 <div className="relative h-0.5 w-full bg-line"><span className="absolute -right-0.5 -top-[5px] text-[10px] leading-none text-mute">▶</span></div>
+                {s.gap ? (
+                  <button onClick={s.gap.onClick} title={`${s.gap.label}: list dekho`} className="mt-1 cursor-pointer rounded-md px-1 py-0.5 text-center text-[10px] leading-tight text-mute hover:bg-brand-soft hover:text-brand">
+                    <b className="tabular-nums underline decoration-dotted underline-offset-2">{s.gap.n}</b><br />{s.gap.label}
+                  </button>
+                ) : null}
               </div>
             ) : null}
             <div className={`flex-1 rounded-xl border px-3 py-2.5 text-center ${i === steps.length - 1 ? "border-emerald-200 bg-emerald-50" : "border-line bg-white"}`}>
-              <div className="text-xl font-semibold tabular-nums">{s.value.toLocaleString("en-IN")}</div>
-              <div className="text-[11px] font-medium">{s.label}</div>
+              {s.onClick ? (
+                <button onClick={s.onClick} className="block w-full cursor-pointer rounded-lg hover:bg-brand-soft">
+                  <span className="block text-xl font-semibold tabular-nums">{s.value.toLocaleString("en-IN")}</span>
+                  <span className="block text-[11px] font-medium">{s.label}</span>
+                  <span className="block text-[10px] text-brand">list dekho</span>
+                </button>
+              ) : (
+                <>
+                  <div className="text-xl font-semibold tabular-nums">{s.value.toLocaleString("en-IN")}</div>
+                  <div className="text-[11px] font-medium">{s.label}</div>
+                </>
+              )}
               {s.sub ? <div className="text-[10px] text-mute">{s.sub}</div> : null}
             </div>
           </div>

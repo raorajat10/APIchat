@@ -18,6 +18,12 @@ export default function Inbox() {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [sel, setSel] = useState<number | null>(null);
+  // /inbox?chat=<contact id> opens that chat (link from the Director dashboard's lead lists)
+  useEffect(() => {
+    const id = Number(new URLSearchParams(window.location.search).get("chat"));
+    const t = Number.isInteger(id) && id > 0 ? setTimeout(() => setSel(id), 0) : undefined;
+    return () => clearTimeout(t);
+  }, []);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
