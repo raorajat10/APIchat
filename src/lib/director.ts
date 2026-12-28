@@ -1,7 +1,7 @@
 import { one, q } from "@/db";
 import { AdsReport, adsReport, orderDate, orderKw } from "./ads";
 import { AdsMoney, adsMoney } from "./adsMoney";
-import { CallRow, FvRow, parseCalling, parseFieldVisits } from "./review";
+import { CallRow, dashFv, FvPick, FvRow, isOrder, isQuote, isVisit, parseCalling, parseFieldVisits, Range, tcFilter } from "./review";
 import { istMidnight, metaSpend } from "./billing";
 import { getSetting, setSetting } from "./settings";
 import { sheetDate } from "./sheetLeads";
@@ -62,7 +62,6 @@ const num = (s: string) => {
 };
 // "12/12/2026" or "2026-12-12" → "2026-12-12"
 const day = (s: string) => sheetDate(s ?? "") ?? (/^\d{4}-\d{2}-\d{2}/.test(s ?? "") ? s.slice(0, 10) : null);
-const yes = (s: string) => /^(true|yes|haan|done|✓|✔)/i.test((s ?? "").trim());
 
 // The header row is the first of the top 15 rows that has a cell matching `mark`.
 function table(rows: string[][], mark: RegExp) {
@@ -110,52 +109,37 @@ export type SheetRead = { name: string; ok: boolean; at: string | null; cached: 
 export function telecallerReport(name: string, target: Targets, rows: string[][], today: string): TelecallerReport {
   const zero = (): Counts => ({ dials: 0, connected: 0, qualified: 0, meetings: 0 });
   const r: TelecallerReport = { name, ok: true, target, today: zero(), week: zero(), month: zero(), followupsDue: 0, adToday: 0, adPending: 0, meetingsToday: 0, lastCall: "", days: [] };
-  const t = table(rows, /^\s*mobile/i);
-  if (!t) return { ...r, ok: false, error: "'Meri Calling' tab mein header nahi mila" };
-  const c = {
-    call: t.col(/^call date/i), id: t.col(/lead id/i), mobile: t.col(/^mobile/i), outcome: t.col(/call outcome/i), status: t.col(/lead status/i),
-    next: t.col(/next follow/i), visit: t.col(/visit \/ meeting date|meeting date/i), fuDone: t.col(/follow-up done/i), assigned: t.col(/assigned date|aaj ki list/i), remarks: t.col(/remark/i),
-  };
-  const weekStart = addDays(today, -6);
-  const month = today.slice(0, 7);
+  if (!table(rows, /^\s*mobile/i)) return { ...r, ok: false, error: "'Meri Calling' tab mein header nahi mila" };
+  const calls = dashCalls(rows, today);
+  // Counted with tcFilter (review.ts), the same function that makes the list behind each number.
+  const n = (key: string, range: Range = { from: today, to: today }) => tcFilter(calls, key, range, today).length;
+  const counts = (range: Range): Counts => ({ dials: n("calls", range), connected: n("connected", range), qualified: n("qualified", range), meetings: n("meetings", range) });
+  r.today = counts({ from: today, to: today });
+  r.week = counts({ from: addDays(today, -6), to: today });
+  r.month = counts(monthRange(today));
+  r.adToday = n("adToday");
+  r.adPending = n("adPending");
+  r.followupsDue = n("fuDue");
+  r.meetingsToday = calls.filter((c) => c.meeting && c.visitDate === today).length;
+  r.lastCall = calls.reduce((a, c) => (c.callDate && c.callDate > a ? c.callDate : a), "");
   const byDay = new Map<string, { dials: number; connected: number; meetings: number }>();
   for (let i = DAYS - 1; i >= 0; i--) byDay.set(addDays(today, -i), { dials: 0, connected: 0, meetings: 0 });
-  for (const row of t.data) {
-    if (!t.get(row, c.mobile)) continue;
-    const call = day(t.get(row, c.call));
-    const status = t.get(row, c.status).toLowerCase();
-    const connected = /^connected/i.test(t.get(row, c.outcome));
-    const meeting = /meeting fixed|visit fixed/.test(status);
-    const qualified = meeting || status === "hot" || status === "warm";
-    const ad = /^(web|meta|gad|ad)-?/i.test(t.get(row, c.id)) || /\[ad /i.test(t.get(row, c.remarks));
-    const assigned = day(t.get(row, c.assigned));
-    if (ad && assigned === today) r.adToday++;
-    if (ad && !call && !/dnc|not interested/.test(status)) r.adPending++;
-    const visit = day(t.get(row, c.visit));
-    if (visit === today && meeting) r.meetingsToday++;
-    const next = day(t.get(row, c.next));
-    if (next && next <= today && !yes(t.get(row, c.fuDone)) && !/not interested|dnc|meeting fixed|visit fixed/.test(status)) r.followupsDue++;
-    if (!call) continue;
-    if (call > r.lastCall) r.lastCall = call;
-    const add = (k: Counts) => {
-      k.dials++;
-      if (connected) k.connected++;
-      if (qualified) k.qualified++;
-      if (meeting) k.meetings++;
-    };
-    if (call === today) add(r.today);
-    if (call >= weekStart && call <= today) add(r.week);
-    if (call.slice(0, 7) === month) add(r.month);
-    const d = byDay.get(call);
+  for (const c of calls) {
+    const d = c.callDate ? byDay.get(c.callDate) : null;
     if (d) {
       d.dials++;
-      if (connected) d.connected++;
-      if (meeting) d.meetings++;
+      if (c.connected) d.connected++;
     }
+    const f = c.fixDate ? byDay.get(c.fixDate) : null;
+    if (f) f.meetings++;
   }
   r.days = [...byDay].map(([date, v]) => ({ date, ...v }));
   return r;
 }
+
+// The Dashboard's calling rows: every "Meri Calling" row that has a mobile.
+const dashCalls = (rows: string[][], today: string) => parseCalling(rows, today).filter((c) => c.mobile);
+const monthRange = (today: string): Range => ({ from: today.slice(0, 8) + "01", to: today.slice(0, 8) + "31" });
 
 // ---------- field sales: Tushar's "Field Visits" + "Pipeline" ----------
 export function salesReport(fv: string[][], pl: string[][], today: string): NonNullable<DirectorReport["sales"]> {
@@ -198,7 +182,7 @@ export function salesReport(fv: string[][], pl: string[][], today: string): NonN
       if (!cust) continue;
       const v: Visit = { date: date ?? "", by: t.get(row, c.by), customer: cust, area: t.get(row, c.area), source: t.get(row, c.src), result: t.get(row, c.res), kw: orderKw(t.get(row, c.kw)), quote: num(t.get(row, c.quote)) };
       // Orders count on their order date (Remarks), everything else on the Visit Date.
-      const on = /order/i.test(v.result) ? orderDate(t.get(row, c.remarks), date) : null;
+      const on = isOrder(v.result) ? orderDate(t.get(row, c.remarks), date) : null;
       if (on) {
         const od = daily.get(on);
         if (od) od.orders++;
@@ -211,23 +195,22 @@ export function salesReport(fv: string[][], pl: string[][], today: string): NonN
         }
       }
       if (!date) continue;
-      const noShow = /no.?show|cancel/i.test(v.result);
       const dd = daily.get(date);
       if (dd) {
-        if (v.result && !noShow) dd.visits++;
-        if (/quotation|thinking|order/i.test(v.result)) dd.quotes++;
+        if (isVisit(v.result)) dd.visits++;
+        if (isQuote(v.result)) dd.quotes++;
         dd.advance += num(t.get(row, c.adv));
       }
       if (date === today) todayVisits.push(v);
       else if (date < today && !v.result && date >= addDays(today, -30)) resultPending.push(v);
       if (date.slice(0, 7) !== month) continue;
       const p = person(v.by);
-      if (v.result && !noShow) p.visits++;
-      if (/quotation|thinking|order/i.test(v.result)) p.quotes++;
+      if (isVisit(v.result)) p.visits++;
+      if (isQuote(v.result)) p.quotes++;
       const adv = num(t.get(row, c.adv));
       p.advance += adv;
       advanceMonth += adv;
-      if (v.quote && /quotation|thinking|order/i.test(v.result)) quoteMonth += v.quote;
+      if (v.quote && isQuote(v.result)) quoteMonth += v.quote;
     }
   }
   // Pipeline: summary in row 2 ("Open deals | 38 | Total quote value | Rs 81,19,000 | Follow-up aaj ya pehle ka | 27"), list below.
@@ -565,5 +548,27 @@ export async function getReviewData(): Promise<ReviewData> {
       const r = tcs[i];
       return r.ok ? { name: tc.name, target: tc.target, rows: parseCalling(r.tabs["Meri Calling"] ?? [], today) } : { name: tc.name, target: tc.target, rows: [], error: sheetErrorHint(`${tc.name} ki calling sheet`, r.error) };
     }),
+  };
+}
+
+// ---------- the list behind a Dashboard number (?part=list) ----------
+// Read when the number is clicked (the month's calls are ~3000 rows, too many for the 5-minute
+// report), with the same filters that count. key: "calls" | "connected" | "qualified" |
+// "meetings" | "adToday" | "adPending" | "fuDue" (when = today / month, tc = one telecaller or
+// empty = team) or "fv:<FvPick>" (Field Visits).
+export const TC_LISTS = ["calls", "connected", "qualified", "meetings", "adToday", "adPending", "fuDue"];
+export const FV_LISTS = ["todayVisits", "visits", "quotes", "orders"];
+export async function dashList(key: string, when: "today" | "month", tc: string): Promise<{ calls?: CallRow[]; fv?: FvRow[]; error?: string } | null> {
+  const d = await getReviewData();
+  if (key.startsWith("fv:")) {
+    const k = key.slice(3);
+    return FV_LISTS.includes(k) ? { fv: dashFv(d.fv, k as FvPick, d.today), error: d.fvError } : null;
+  }
+  if (!TC_LISTS.includes(key)) return null;
+  const range = when === "month" ? monthRange(d.today) : { from: d.today, to: d.today };
+  const sheets = d.calling.filter((c) => !tc || c.name.toLowerCase() === tc.toLowerCase());
+  return {
+    calls: sheets.flatMap((c) => tcFilter(c.rows.filter((r) => r.mobile), key, range, d.today).map((r) => ({ ...r, by: c.name }))),
+    error: sheets.map((c) => c.error).filter(Boolean).join(" · ") || undefined,
   };
 }

@@ -10,7 +10,7 @@
 // The reason for "close nahi" is never a column: it is guessed from the words of
 // Next Step + Remarks (REASON_GROUPS). No-show / blank never enter the reason %.
 
-import { orderKw } from "./ads";
+import { leadMobile, orderDate, orderKw } from "./ads";
 
 // "12/12/2026" → "2026-12-12" (same rule as sheetLeads.sheetDate; copied so this file stays client-safe)
 function sheetDate(s: string): string | null {
@@ -127,6 +127,7 @@ export type FvRow = {
   date: string; by: string; leadId: string; customer: string; mobile: string; area: string; type: string; leadSource: string;
   result: string; kw: number; quote: number; advance: number; nextStep: string; followUp: string; fuDone: boolean; remarks: string; telecaller: string;
   source: Source; bucket: Bucket; groups: string[]; // groups only for "notClosed"
+  orderOn: string | null; // Result Order: "Order date:" in Remarks, else the Visit Date
 };
 export const held = (r: FvRow) => r.bucket === "order" || r.bucket === "notClosed";
 
@@ -137,6 +138,24 @@ export function bucketOf(result: string): Bucket {
   if (/^(quotation|thinking|not interested)/.test(s)) return "notClosed";
   if (/no.?show/.test(s)) return "noShow";
   return "other";
+}
+
+// Dashboard rules for one Result (director.ts salesReport counts with these, dashFv lists with them).
+export const isOrder = (result: string) => /order/i.test(result);
+export const isVisit = (result: string) => !!result && !/no.?show|cancel/i.test(result);
+export const isQuote = (result: string) => /quotation|thinking|order/i.test(result);
+
+// The Field Visits rows behind a Dashboard number.
+export type FvPick = "todayVisits" | "visits" | "quotes" | "orders";
+export function dashFv(rows: FvRow[], key: FvPick, today: string): FvRow[] {
+  const month = today.slice(0, 7);
+  const inMonth = rows.filter((r) => r.customer && r.date.slice(0, 7) === month);
+  switch (key) {
+    case "todayVisits": return rows.filter((r) => r.customer && r.date === today);
+    case "visits": return inMonth.filter((r) => isVisit(r.result));
+    case "quotes": return inMonth.filter((r) => isQuote(r.result));
+    case "orders": return rows.filter((r) => r.customer && r.orderOn?.slice(0, 7) === month);
+  }
 }
 
 // kW: the "System Size (kW)" column only; empty = 0, shown as "kW khaali" (ads.orderKw).
@@ -152,14 +171,16 @@ export function parseFieldVisits(rows: string[][]): FvRow[] {
   t.data.forEach((r, i) => {
     const customer = t.get(r, c.cust), leadId = t.get(r, c.id);
     if (!customer && !leadId) return; // empty row
-    const date = day(t.get(r, c.date));
-    if (!date) return;
+    const visit = day(t.get(r, c.date));
+    const orderOn = isOrder(t.get(r, c.res)) ? orderDate(t.get(r, c.remarks), visit) : null;
+    if (!visit && !orderOn) return;
+    const date = visit ?? ""; // "" = an order with only an order date: in no Visit Date range
     const result = t.get(r, c.res), nextStep = t.get(r, c.next), remarks = t.get(r, c.remarks);
     const bucket = bucketOf(result);
     out.push({
       row: t.start + i + 1, date, by: t.get(r, c.by), leadId, customer, mobile: t.get(r, c.mobile), area: t.get(r, c.area), type: t.get(r, c.type), leadSource: t.get(r, c.src),
       result, kw: orderKw(t.get(r, c.kw)), quote: num(t.get(r, c.quote)), advance: num(t.get(r, c.adv)), nextStep, followUp: day(t.get(r, c.fu)) ?? "", fuDone: yes(t.get(r, c.fuDone)),
-      remarks, telecaller: t.get(r, c.tc), source: sourceOf(leadId, t.get(r, c.src)), bucket, groups: bucket === "notClosed" ? reasonGroups(nextStep, remarks) : [],
+      remarks, telecaller: t.get(r, c.tc), source: sourceOf(leadId, t.get(r, c.src)), bucket, groups: bucket === "notClosed" ? reasonGroups(nextStep, remarks) : [], orderOn,
     });
   });
   return out;
@@ -261,7 +282,21 @@ export type CallRow = {
   next: string | null; visitDate: string | null; remarks: string; fuDone: boolean; assigned: string | null; q: string[]; // Q1..Q5
   source: Source; ad: boolean; arrival: string | null; arrivalTime: string; // ad lead: "[AD Meta ad 19/12 15:56]"
   meeting: boolean; connected: boolean; closed: boolean;
+  fixDate: string | null; // the day the customer said yes (fixDay); null = not a counted meeting
+  by?: string; // telecaller, in lists that mix several sheets
 };
+
+// Owner's rule 27 Dec 2026: a meeting counts on the day the customer said yes, never on a
+// re-call (No-show leads are called again and that overwrites Call Date). The dialer keeps the
+// real day in Remarks "Meeting fix: dd/mm/yyyy"; without it the Call Date counts, but not
+// when that call did not reach the customer.
+export function fixDay(status: string, outcome: string, callDate: string | null, remarks: string): string | null {
+  if (!/meeting fixed|visit fixed/i.test(status ?? "")) return null;
+  const m = (remarks ?? "").match(/meeting\s*fix\s*:\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
+  const noted = m ? sheetDate(m[1]) : null;
+  if (noted) return noted;
+  return /^\s*(not answered|busy|switched off|wrong number)/i.test(outcome ?? "") ? null : callDate;
+}
 
 // "[AD Meta ad 19/12 15:56]" → 2026-12-19 + "15:56" (year: the one that puts it on or before today)
 export function adArrival(remarks: string, today: string): { date: string; time: string } | null {
@@ -294,8 +329,21 @@ export function parseCalling(rows: string[][], today: string): CallRow[] {
       outcome: t.get(r, c.outcome), status, next: day(t.get(r, c.next)), visitDate: day(t.get(r, c.visit)), remarks, fuDone: yes(t.get(r, c.fuDone)), assigned: day(t.get(r, c.assigned)),
       q: c.q.map((qi) => t.get(r, qi)), source, ad, arrival: ad ? arr?.date ?? day(t.get(r, c.assigned)) : null, arrivalTime: ad ? arr?.time ?? "" : "",
       meeting: /meeting fixed|visit fixed/i.test(status), connected: /^connected/i.test(t.get(r, c.outcome)), closed: /not interested|dnc|already installed|wrong/i.test(status) || /wrong number/i.test(t.get(r, c.outcome)),
+      fixDate: fixDay(status, t.get(r, c.outcome), day(t.get(r, c.call)), remarks),
     });
   });
+  // One customer once: the same mobile fixed in two rows counts on its first yes only.
+  const first = new Map<string, CallRow>();
+  for (const r of out) {
+    const m = r.fixDate ? leadMobile(r.mobile) : "";
+    if (!m) continue;
+    const had = first.get(m);
+    if (!had) first.set(m, r);
+    else if (r.fixDate! < had.fixDate!) {
+      had.fixDate = null;
+      first.set(m, r);
+    } else r.fixDate = null;
+  }
   return out;
 }
 
@@ -311,23 +359,32 @@ export function speedOf(r: CallRow): SpeedKey {
   return d <= 0 ? "sameDay" : d === 1 ? "nextDay" : "later";
 }
 
-// key: "calls" | "connected" | "meetings" | "msrc:<Source>" | "qmiss:<1-5>" | "speed:<SpeedKey>" | "adNoCall" | "fuLate"
+// Calls / connected count on the Call Date, meetings on the day the customer said yes (fixDay).
+// key: "calls" | "connected" | "qualified" | "meetings" | "msrc:<Source>" | "qmiss:<1-5>" | "speed:<SpeedKey>" | "adNoCall" | "fuLate"
+// Dashboard table: "adToday" | "adPending" | "fuDue"
 export function tcFilter(rows: CallRow[], key: string, range: Range, today: string): CallRow[] {
   const [k, a] = key.split(":");
   const called = rows.filter((r) => inRange(r.callDate, range));
+  const fixed = () => rows.filter((r) => inRange(r.fixDate, range));
   switch (k) {
     case "calls": return called;
     case "connected": return called.filter((r) => r.connected);
-    case "meetings": return called.filter((r) => r.meeting);
-    case "msrc": return called.filter((r) => r.meeting && meetingSource(r) === a);
-    case "qmiss": return called.filter((r) => r.meeting && !r.q[Number(a) - 1]);
+    case "qualified": return rows.filter((r) => inRange(r.fixDate, range) || (inRange(r.callDate, range) && /^(hot|warm)$/i.test(r.status)));
+    case "meetings": return fixed();
+    case "msrc": return fixed().filter((r) => meetingSource(r) === a);
+    case "qmiss": return fixed().filter((r) => !r.q[Number(a) - 1]);
     case "adLeads": return rows.filter((r) => r.ad && inRange(r.arrival, range));
     case "speed": return rows.filter((r) => r.ad && inRange(r.arrival, range) && speedOf(r) === a);
     case "adNoCall": return rows.filter((r) => r.ad && !r.callDate && !r.closed && (r.arrival ?? "") <= today);
     case "fuLate": return rows.filter((r) => !!r.next && r.next < today && !r.fuDone && !r.closed && !r.meeting);
+    case "adToday": return rows.filter((r) => dashAd(r) && r.assigned === today);
+    case "adPending": return rows.filter((r) => dashAd(r) && !r.callDate && !/dnc|not interested/i.test(r.status));
+    case "fuDue": return rows.filter((r) => !!r.next && r.next <= today && !r.fuDone && !/not interested|dnc|meeting fixed|visit fixed/i.test(r.status));
   }
   return [];
 }
+
+const dashAd = (r: CallRow) => /^(web|meta|gad|ad)-?/i.test(r.leadId) || /\[ad /i.test(r.remarks);
 
 // Telecaller meeting sources (spec B2): ads split Meta / Google-Website / WhatsApp, rest as-is.
 export const MEETING_SOURCES: Source[] = ["Meta", "Google/Website", "WhatsApp", "Cold calling", "Referral", "Relative", "Retail store", "Other"];
