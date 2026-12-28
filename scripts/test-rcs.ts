@@ -12,6 +12,7 @@ import { handleWebhook } from "../src/lib/inbound";
 import { DEFAULT_RCS, EVENING_OFF, RcsMessage, RcsProvider, RcsSettings, authkeyBalance, rcsStatus, rcsTickSafe, sendRcsTest, setRcsProviderForTests } from "../src/lib/rcs";
 import { setSetting } from "../src/lib/settings";
 import { POST as rcsWebhook } from "../src/app/api/webhooks/rcs/route";
+import { POST as rcsWebhookPath } from "../src/app/api/webhooks/rcs/[token]/route";
 
 const NOON = new Date("2026-06-10T06:30:00Z"); // 12:00 IST
 const NIGHT = new Date("2026-06-10T17:00:00Z"); // 22:30 IST
@@ -302,6 +303,9 @@ async function main() {
   const akMobile = akWa[1].wa_id.slice(2);
   const get = (qs: string) => rcsWebhook(new Request("http://x/api/webhooks/rcs?" + qs, { method: "GET" }));
   check("webhook: no / wrong token 401", (await get(`Mobile=${akMobile}&Status=Delivered`)).status === 401 && (await get(`token=bad&Status=Delivered`)).status === 401);
+  // Authkey drops the query string, so the secret must also work in the path.
+  const viaPath = (token: string) => rcsWebhookPath(new Request(`http://x/api/webhooks/rcs/${token}`, { method: "POST", body: JSON.stringify({ Mobile: "9000000000", Status: "Submitted" }) }), { params: Promise.resolve({ token }) });
+  check("webhook: secret in the path", (await viaPath("hook-secret")).status === 200 && (await viaPath("bad")).status === 401);
   await get(`token=hook-secret&Mobile=${akMobile}&Status=Delivered&Log%20ID=L2&Time=2026-06-10`);
   const viaGet = (await one<{ rcs_status: string }>("SELECT rcs_status FROM campaign_recipients WHERE campaign_id = $1 AND rcs_message_id = 'L2'", [ak.cid]))?.rcs_status;
   await rcsWebhook(new Request("http://x/api/webhooks/rcs?token=hook-secret", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ Mobile: akMobile, Status: "Clicked", "Log ID": "unknown-id" }) }));

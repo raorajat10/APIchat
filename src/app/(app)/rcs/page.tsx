@@ -177,7 +177,7 @@ function Editor({ data, reload }: { data: Data; reload: () => void }) {
           </p>
           <Field label="Provider"><select className={inputCls} value={f.provider} onChange={(e) => set("provider", e.target.value as Settings["provider"])}><option value="none">Koi nahi (test mode)</option><option value="authkey">Authkey</option></select></Field>
           <Field label="Tracking variable (optional)" hint="Authkey template ka variable jisme campaign code (R12) jaye, jaise link ke liye. Khaali = nahi bhejte."><input className={inputCls} value={f.trackingVar} placeholder="code" onChange={(e) => set("trackingVar", e.target.value)} /></Field>
-          <p className="text-xs text-mute">Authkey webhook (Channel: RCS): <span className="select-all font-mono">{data.appUrl}/api/webhooks/rcs?token=RCS_WEBHOOK_SECRET</span> (RCS_WEBHOOK_SECRET ki jagah Vercel wali value).</p>
+          <p className="text-xs text-mute">Authkey webhook (Channel: RCS): <span className="select-all font-mono">{data.appUrl}/api/webhooks/rcs/RCS_WEBHOOK_SECRET</span> (RCS_WEBHOOK_SECRET ki jagah Vercel wali value).</p>
           <Field label="Kab bhejein">
             <div className="space-y-1.5">
               {MODES.map((m) => (
