@@ -1,7 +1,7 @@
 import { q } from "@/db";
 import { ApiError, route } from "@/lib/api";
 import { ISO_DAY, adRanges, screenLeads, weeklyAds } from "@/lib/ads";
-import { canSeeDirector, DirectorReport, getDirectorConfig, getDirectorReport, getReviewData, sheetId, Targets, todayIst } from "@/lib/director";
+import { canSeeDirector, dashList, DirectorReport, getDirectorConfig, getDirectorReport, getReviewData, sheetId, Targets, todayIst } from "@/lib/director";
 import { ISO, Range, inRange, reviewRanges, tcFilter, tcReview, tlReview } from "@/lib/review";
 import type { AdLeadRow } from "@/lib/ads";
 import { logEvent } from "@/lib/messaging";
@@ -14,6 +14,11 @@ export const GET = route(async ({ user, url }) => {
   if (!(await canSeeDirector(user))) throw new ApiError(403, "Aapko iski permission nahi hai.");
   const sp = url.searchParams;
   if (sp.get("part") === "review") return reviewPart(sp);
+  if (sp.get("part") === "list") {
+    const list = await dashList(sp.get("key") ?? "", sp.get("when") === "month" ? "month" : "today", sp.get("tc") ?? "");
+    if (!list) throw new ApiError(400, "Ye list nahi mili.");
+    return list;
+  }
   let report = await getDirectorReport(sp.get("fresh") === "1");
   if ((report.ads && !report.ads.check) || (report.ads && report.adsMoney === undefined)) report = await getDirectorReport(true); // cache from before the "Data ki jaanch" strip / "Ads ka Paisa" box
   if (report.ads && report.ads.facts?.[0]?.mobile === undefined && (report.ads.facts?.length || !report.ads.facts)) report = await getDirectorReport(true); // cache from before the click-lists
@@ -63,7 +68,7 @@ async function reviewPart(sp: URLSearchParams) {
   let tc = null;
   if (pick) {
     const t = tcReview(pick.name, pick.rows, d.fv, range, today, pick.target);
-    const need = new Set([...["calls", "adLeads", "adNoCall", "fuLate"].flatMap((k) => tcFilter(pick.rows, k, range, today))]);
+    const need = new Set([...["calls", "meetings", "adLeads", "adNoCall", "fuLate"].flatMap((k) => tcFilter(pick.rows, k, range, today))]);
     tc = { ...t, calls: pick.rows.filter((r) => need.has(r) || inRange(r.arrival, range)), error: pick.error };
   }
   return { today, range, tl, tc, telecallers: names, fvError: d.fvError ?? null };
