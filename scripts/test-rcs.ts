@@ -350,6 +350,12 @@ async function main() {
   const raws = (await q<{ raw: string }>("SELECT raw FROM rcs_webhook_calls")).map((x) => x.raw).join();
   check("webhook: raw calls kept without the token", raws.includes("Kitna") && !raws.includes("hook-secret"));
 
+  // Authkey's real failure call (28 Dec 2026): the reason is in api_response.
+  const uf = await sendRcsTest({ to: "9876500077", template: "T1", by: "Admin" }, NOON);
+  await post({ mobile: "919876500077", status: "failed", logid: uf.id, time: "2026-12-28 17:35:30", channel: "rcs", keypress: null, sender: "x", template_id: "T1", api_status: 5, api_response: "User Not Found" });
+  const ufRow = await one<{ status: string; error: string }>("SELECT status, error FROM rcs_messages WHERE wa_id = '919876500077'");
+  check("webhook: failure keeps Authkey's reason", ufRow?.status === "failed" && ufRow.error === "User Not Found", ufRow);
+
   // 15. Campaign guards: daily limit, unapproved template, "अभी नहीं", DNC.
   await q("DELETE FROM rcs_messages");
   await rcs({ enabled: true, mode: "both", dailyLimit: 3 });

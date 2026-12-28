@@ -55,7 +55,7 @@ function fromFlat(m: Flat): Item {
     id: get("logid", "messageid", "msgid", "requestid", "id").slice(0, 200),
     mobile: get("mobile", "dest", "msisdn", "phone", "number", "from", "to").replace(/\D/g, "").slice(-10),
     status,
-    error: get("error", "desc", "reason", "message").slice(0, 300),
+    error: get("error", "apiresponse", "desc", "reason", "message").slice(0, 300),
     text: isReply ? get("text", "reply", "usertext", "usermessage", "content", "body", "message", "suggestiontext", "postbackdata").trim().slice(0, 1000) : "",
   };
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge, Button, Card, Field, Page, api, inputCls, phone, useLoad, when } from "@/components/ui";
 
 type Tpl = { name?: string; approved?: boolean; whatsappTemplate: string; rcsTemplateId: string; templateNoWhatsApp?: string; templateWebsiteFirst?: string; wideImageUrl: string; text: string };
@@ -32,6 +32,21 @@ const rs = (n: number) => "₹" + n.toFixed(2);
 const TONE: Record<string, string> = { sent: "bg-blue-100 text-blue-700", delivered: "bg-emerald-100 text-emerald-700", read: "bg-emerald-200 text-emerald-800", clicked: "bg-emerald-200 text-emerald-800", failed: "bg-red-100 text-red-700" };
 const WORD: Record<string, string> = { sent: "Bheja", delivered: "Pahuncha", read: "Padha", clicked: "Button dabaya", failed: "Fail" };
 
+// Authkey's failure words in plain language.
+const reason = (e: string) => (/user not found/i.test(e) ? "Is number par RCS nahi mila (User Not Found)" : !e || /^failed$/i.test(e) ? "Wajah darj nahi hui" : e);
+
+// What really happened to a test: "accepted" only means Authkey took it; the
+// phone's answer comes later through the webhook.
+function outcome(res: TestResult, m: Msg | undefined, late: boolean): { tone: string; title: string; note: string } {
+  if (!res.ok) return { tone: "bg-red-50", title: "Fail: Authkey ne message nahi liya", note: res.error };
+  if (res.provider !== "authkey") return { tone: "bg-canvas", title: "Test mode: kuch nahi bheja", note: "" };
+  if (m?.status === "failed") return { tone: "bg-red-50", title: "Fail: phone tak nahi pahuncha", note: reason(m.error) };
+  if (m?.status === "read" || m?.status === "clicked") return { tone: "bg-emerald-50", title: "Pahunch gaya aur padha bhi gaya ✓", note: "" };
+  if (m?.status === "delivered") return { tone: "bg-emerald-50", title: "Phone par pahunch gaya ✓", note: "" };
+  if (late) return { tone: "bg-amber-50", title: "Authkey ne le liya, par phone ki khabar abhi nahi aayi", note: "Phone band ya bina internet ho sakta hai. Khabar aate hi yahan dikhegi. Dobara na bhejein." };
+  return { tone: "bg-amber-50", title: "Authkey ne le liya. Phone tak pahuncha ya nahi, dekh rahe hain...", note: "Aam taur par 10-15 second lagte hain." };
+}
+
 function Tile({ label, value, sub, bad }: { label: string; value: string; sub?: string; bad?: boolean }) {
   return (
     <div className="min-w-36 flex-1 rounded-lg bg-canvas px-3 py-2">
@@ -61,19 +76,34 @@ function StatusCard({ st, error }: { st: Status | null; error: string }) {
 }
 
 // One message to one number (admin only; works while campaign RCS is off).
-function TestSend({ templates, configured, onSent }: { templates: { id: string; name: string }[]; configured: boolean; onSent: () => void }) {
+function TestSend({ templates, configured, messages, refresh }: { templates: { id: string; name: string }[]; configured: boolean; messages: Msg[]; refresh: () => void }) {
   const [to, setTo] = useState("");
   const [tpl, setTpl] = useState("");
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<TestResult | null>(null);
   const [msg, setMsg] = useState("");
+  const [late, setLate] = useState(false);
+  const row = res?.id ? messages.find((m) => m.message_id === res.id) : undefined;
+  const waiting = !!res?.ok && res.provider === "authkey" && !late && (!row || row.status === "sent");
+  // Ask every 3 seconds for a minute; after that the page's normal refresh goes on.
+  useEffect(() => {
+    if (!waiting) return;
+    const every = setInterval(refresh, 3000);
+    const stop = setTimeout(() => setLate(true), 60000);
+    return () => {
+      clearInterval(every);
+      clearTimeout(stop);
+    };
+  }, [waiting, refresh]);
+  const out = res ? outcome(res, row, late) : null;
   async function go() {
     setBusy(true);
     setMsg("");
     setRes(null);
+    setLate(false);
     try {
       setRes(await api<TestResult>("/api/rcs/test", { body: { to, template: tpl } }));
-      onSent();
+      refresh();
     } catch (e) {
       setMsg(e instanceof Error ? e.message : String(e));
     } finally {
@@ -93,11 +123,11 @@ function TestSend({ templates, configured, onSent }: { templates: { id: string; 
         <Button onClick={go} disabled={busy || !to.trim() || !tpl.trim()}>{busy ? "Bhej raha hai..." : "Test bhejo"}</Button>
         <span className="text-sm text-accent">{msg}</span>
       </div>
-      {res ? (
-        <div className={`rounded-lg px-3 py-2 text-sm ${res.ok ? "bg-emerald-50" : "bg-red-50"}`}>
-          <div><b>{res.ok ? (res.provider === "authkey" ? "Authkey ne le liya (accepted)" : "Test mode: kuch nahi bheja") : "Fail"}</b> · {res.ms} ms {res.id ? <>· id <span className="font-mono">{res.id}</span></> : null}</div>
-          {res.error ? <div className="text-accent">{res.error}</div> : null}
-          {res.raw ? <pre className="mt-1 whitespace-pre-wrap break-all text-xs text-mute">{res.raw}</pre> : null}
+      {res && out ? (
+        <div className={`rounded-lg px-3 py-2 text-sm ${out.tone}`} role="status">
+          <div className="font-semibold">{out.title}</div>
+          {out.note ? <div>{out.note}</div> : null}
+          <details className="mt-1 text-xs text-mute"><summary className="cursor-pointer">Authkey ka jawab ({res.ms} ms)</summary><pre className="whitespace-pre-wrap break-all">{res.raw || res.id}</pre></details>
         </div>
       ) : null}
     </Card>
@@ -123,7 +153,7 @@ function Activity({ st }: { st: Status }) {
                     <td className="px-2 py-2"><Badge tone={TONE[m.status]}>{WORD[m.status] ?? m.status}</Badge></td>
                     <td className="px-2 py-2 whitespace-nowrap">{when(m.delivered_at)}</td>
                     <td className="px-2 py-2 whitespace-nowrap">{when(m.read_at)}</td>
-                    <td className="px-2 py-2 text-xs text-accent">{m.error}</td>
+                    <td className="px-2 py-2 text-xs text-accent">{m.status === "failed" ? reason(m.error) : m.error}</td>
                   </tr>
                 ))}
               </tbody>
@@ -168,7 +198,7 @@ function Editor({ data, reload }: { data: Data; reload: () => void }) {
     <Page title="RCS" sub="WhatsApp ke saath doosra raasta: Google Messages mein poster aur buttons. WhatsApp campaign par iska koi asar nahi." actions={<><span className="text-sm text-mute">{msg}</span>{data.admin ? <Button onClick={save}>Save</Button> : <span className="text-xs text-mute">Badlaav sirf admin kar sakte hain</span>}</>}>
       <div className="grid gap-4 lg:grid-cols-2">
         <StatusCard st={st} error={stError} />
-        {data.admin ? <TestSend templates={f.templates.flatMap((t) => [t.rcsTemplateId, t.templateNoWhatsApp ?? "", t.templateWebsiteFirst ?? ""].filter(Boolean).map((id) => ({ id, name: t.name ?? "" })))} configured={data.configured} onSent={reloadStatus} /> : null}
+        {data.admin ? <TestSend templates={f.templates.flatMap((t) => [t.rcsTemplateId, t.templateNoWhatsApp ?? "", t.templateWebsiteFirst ?? ""].filter(Boolean).map((id) => ({ id, name: t.name ?? "" })))} configured={data.configured} messages={st?.messages ?? []} refresh={reloadStatus} /> : null}
         <Card className="space-y-4 p-4">
           <label className="flex items-center gap-2 font-medium"><input type="checkbox" checked={f.enabled} onChange={(e) => set("enabled", e.target.checked)} /> Campaign ke saath RCS bhi bhejo</label>
           <p className="text-xs text-mute">{data.settings.enabled ? "Abhi ON hai." : "Abhi OFF hai: kisi customer ko RCS nahi jata. Upar wala \"Test bhejo\" phir bhi chalta hai."}</p>
