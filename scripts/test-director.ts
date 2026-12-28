@@ -2,7 +2,7 @@
 import { AD_SOURCES, AdBucket, AdLeadFact, SpendFact, adDate, adRanges, adsFilter, adsReport, clockTime, junkWhy, screenLeads, adSource, arrivalFromRemarks, costPer, leadMobile, orderDate, orderKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
 import { adsMoney, changePlatforms, ledgerPlatform } from "../src/lib/adsMoney";
-import { adArrival, notClosedList, parseCalling, parseFieldVisits, reasonGroups, reasonText, reviewRanges, sourceOf, speedOf, tcFilter, tcReview, tlFilter, tlReview } from "../src/lib/review";
+import { adArrival, dashFv, fixDay, notClosedList, parseCalling, parseFieldVisits, reasonGroups, reasonText, reviewRanges, sourceOf, speedOf, tcFilter, tcReview, tlFilter, tlReview } from "../src/lib/review";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
 
 let fail = 0;
@@ -39,6 +39,24 @@ eq("meetings today", t.meetingsToday, 1);
 eq("30 days, last 7", t.days.slice(-7).map((d) => d.dials), [0, 0, 0, 0, 0, 1, 3]);
 eq("30 days long, oldest first", [t.days.length, t.days[0].date, t.days[29].date], [30, "2026-11-13", today]);
 eq("connected per day", t.days.slice(-1)[0].connected, 2);
+// Owner's rule 27 Dec 2026: a meeting counts on the day the customer said yes, never on a re-call.
+{
+  eq("fixDay: note wins / Call Date / unanswered re-call without a note / not fixed", [
+    fixDay("Meeting fixed", "Not answered", "2026-12-12", "x | Meeting fix: 01/12/2026"), fixDay("Visit fixed", "Connected", "2026-12-12", ""),
+    fixDay("Meeting fixed", "Not answered", "2026-12-12", ""), fixDay("Warm", "Connected", "2026-12-12", "Meeting fix: 01/12/2026"),
+  ], ["2026-12-01", "2026-12-12", null, null]);
+  const re = [head,
+    row({ "Call Date": "12/12/2026", Mobile: "9000000011", "Customer Name": "New", "Call Outcome": "Connected", "Lead Status": "Meeting fixed" }),
+    row({ "Call Date": "12/12/2026", Mobile: "9000000012", "Customer Name": "Old, re-called", "Call Outcome": "Not answered", "Lead Status": "Meeting fixed", Remarks: "Meeting fix: 03/12/2026" }),
+    row({ "Call Date": "12/12/2026", Mobile: "9000000013", "Customer Name": "Last month", "Call Outcome": "Connected", "Lead Status": "Meeting fixed", Remarks: "Meeting fix: 17/11/2026" }),
+    row({ "Call Date": "12/12/2026", Mobile: "9000000014", "Customer Name": "Twice", "Call Outcome": "Connected", "Lead Status": "Meeting fixed" }),
+    row({ "Call Date": "05/12/2026", Mobile: "+91 90000 00014", "Customer Name": "Twice", "Call Outcome": "Connected", "Lead Status": "Visit fixed" }),
+  ];
+  const x = telecallerReport("P", T, re, today);
+  eq("meetings: today only the new one, month without November, one customer once", [x.today.dials, x.today.meetings, x.today.qualified, x.month.meetings], [4, 1, 1, 3]);
+  eq("meetings per day: on the day of the yes", x.days.filter((d) => d.meetings).map((d) => [d.date, d.meetings]), [["2026-11-17", 1], ["2026-12-03", 1], ["2026-12-05", 1], ["2026-12-12", 1]]);
+  eq("meetings: list = number", tcFilter(parseCalling(re, today), "meetings", { from: today, to: today }, today).map((c) => c.customer), ["New"]);
+}
 eq("no header -> not ok", telecallerReport("X", T, [["junk"]], today).ok, false);
 
 // Tushar "Field Visits" + "Pipeline".
@@ -445,6 +463,8 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
     eq("review: empty row skipped, all dated rows kept", fv.length, 10);
     const R = { from: "2026-12-01", to: T0 };
     const t = tlReview(fv, R, T0);
+    const sr = salesReport(fvRows, [], T0), total = (k: "visits" | "quotes" | "orders") => sr.people.reduce((x, p) => x + p[k], 0);
+    eq("dashboard: visits / quotations / orders = their lists", (["visits", "quotes", "orders"] as const).map((k) => dashFv(fv, k, T0).length), [total("visits"), total("quotes"), total("orders")]);
     eq("review: fix / hui / order / close nahi / no-show / khaali", [t.fix, t.held, t.order, t.notClosed, t.noShow, t.blank], [8, 6, 2, 4, 1, 1]);
     eq("review: close % = order / hui", [t.closePct, t.notClosedPct], [33, 67]);
     eq("review: '5 kw order' in the text is not kW, empty column = 0", fv.find((r) => r.leadId === "WEB-018")!.kw, 0);
