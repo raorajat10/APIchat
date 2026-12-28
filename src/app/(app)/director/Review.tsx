@@ -12,7 +12,7 @@ import {
 
 type Data = { today: string; range: Range; tl: TlReview; tc: (TcReview & { error?: string }) | null; telecallers: string[]; fvError: string | null };
 // ads = leads of "5. Ads" on the Dashboard view (page.tsx); why = show the "Kyun kamzor" column.
-export type Open = { title: string; note?: ReactNode; fv?: FvRow[]; calls?: CallRow[]; ads?: AdLeadRow[]; why?: boolean };
+export type Open = { title: string; note?: ReactNode; fv?: FvRow[]; calls?: CallRow[]; ads?: AdLeadRow[]; why?: boolean; loading?: string };
 
 const inr = (n: number) => "₹" + Math.round(n).toLocaleString("en-IN");
 const dm = (iso: string | null) => (iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "—");
@@ -176,7 +176,7 @@ function TcScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
           <Big label="Meeting / 100 calls" n={t.per100 ?? "—"} sub="meetings ÷ calls × 100" />
           <Big label="Target ke saamne" n={pc(t.target.meetings ? Math.round((t.meetings / t.target.meetings) * 100) : null)} sub="meetings" />
         </div>
-        <p className="mt-2 text-xs text-mute">Call Date sheet mein har dobara call par badal jaati hai, isliye ginti aakhri call ki date se hai (dashboard ke baaki hisse jaisa).</p>
+        <p className="mt-2 text-xs text-mute">Call Date sheet mein har dobara call par badal jaati hai, isliye calls aakhri call ki date se gini jaati hain. Meeting usi din gini jaati hai jis din customer ne haan ki (Remarks ka &quot;Meeting fix:&quot;); purani meeting par dobara call nayi meeting nahi hai.</p>
       </Section>
 
       <Section title={`2. Meetings kis source se (${t.meetings})`}>
@@ -248,11 +248,11 @@ export function ListOverlay({ o, today, onClose }: { o: Open; today: string; onC
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 p-3 md:p-8" onClick={onClose}>
       <div className="max-h-full w-full max-w-7xl overflow-auto rounded-2xl bg-white p-4 shadow-xl md:p-5" onClick={(e) => e.stopPropagation()}>
         <div className="mb-3 flex items-center gap-3">
-          <h2 className="flex-1 text-base font-semibold">{o.title} <span className="font-normal text-mute">({n})</span></h2>
+          <h2 className="flex-1 text-base font-semibold">{o.title} {o.loading ? null : <span className="font-normal text-mute">({n})</span>}</h2>
           <button onClick={onClose} className="rounded-md px-2 py-1 text-mute hover:bg-canvas" aria-label="Band karein">✕</button>
         </div>
         {o.note ? <p className="-mt-2 mb-3 text-xs text-mute">{o.note}</p> : null}
-        {o.ads ? <AdTable rows={o.ads} why={o.why} file={o.title} /> : o.fv ? <FvTable rows={o.fv} today={today} /> : <CallTable rows={o.calls ?? []} />}
+        {o.loading ? <p className="text-sm text-mute">{o.loading}</p> : o.ads ? <AdTable rows={o.ads} why={o.why} file={o.title} /> : o.fv ? <FvTable rows={o.fv} today={today} /> : <CallTable rows={o.calls ?? []} />}
       </div>
     </div>
   );
@@ -271,7 +271,7 @@ function FvTable({ rows, today, empty = "Koi row nahi." }: { rows: FvRow[]; toda
             const flags = flagsOf(r, today);
             return (
               <tr key={r.row} className="border-t border-line align-top">
-                <td className="whitespace-nowrap py-2 pr-3 tabular-nums">{dm(r.date)}</td>
+                <td className="whitespace-nowrap py-2 pr-3 tabular-nums">{dm(r.date)}{r.orderOn && r.orderOn !== r.date ? <div className="text-xs text-mute">order {dm(r.orderOn)}</div> : null}</td>
                 <td className="pr-3"><div className="font-medium">{r.customer || "—"}</div><div className="text-xs text-mute">{[r.leadId, r.mobile, r.area].filter(Boolean).join(" · ")}</div></td>
                 <td className="whitespace-nowrap pr-3">{r.source}</td>
                 <td className="pr-3 tabular-nums">{r.kw || (r.bucket === "order" ? <span className="text-accent">khaali</span> : "—")}</td>
@@ -280,7 +280,7 @@ function FvTable({ rows, today, empty = "Koi row nahi." }: { rows: FvRow[]; toda
                 <td className="min-w-[200px] max-w-[320px] whitespace-pre-wrap break-words pr-3">{r.nextStep || <span className="text-mute">—</span>}</td>
                 <td className="min-w-[220px] max-w-[380px] whitespace-pre-wrap break-words pr-3 text-xs text-slate-600">{r.remarks || "—"}</td>
                 <td className="pr-3">{r.groups.map((g) => <span key={g} className={`mb-1 mr-1 inline-block whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] ${g === UNCLEAR ? "bg-red-100 text-red-800" : "bg-blue-50 text-blue-800"}`}>{g}</span>)}</td>
-                <td className={`pr-3 tabular-nums ${flags.includes("noFollowUp") ? "font-semibold text-accent" : ""}`} title={flags.includes("noFollowUp") ? FLAGS.noFollowUp : ""}>{Math.max(0, daysBetween(r.date, today))}</td>
+                <td className={`pr-3 tabular-nums ${flags.includes("noFollowUp") ? "font-semibold text-accent" : ""}`} title={flags.includes("noFollowUp") ? FLAGS.noFollowUp : ""}>{r.date ? Math.max(0, daysBetween(r.date, today)) : "—"}</td>
                 <td className={`whitespace-nowrap pr-3 ${r.by ? "" : "text-accent"}`}>{byName(r)}</td>
                 <td className="whitespace-nowrap">{r.telecaller || "—"}</td>
               </tr>
@@ -292,18 +292,32 @@ function FvTable({ rows, today, empty = "Koi row nahi." }: { rows: FvRow[]; toda
   );
 }
 
+const CALL_PAGE = 200; // a month of calls is ~3000 rows: drawn in parts
 function CallTable({ rows }: { rows: CallRow[] }) {
+  const [search, setSearch] = useState("");
+  const [max, setMax] = useState(CALL_PAGE);
   if (!rows.length) return <p className="text-sm text-mute">Koi row nahi.</p>;
-  const sorted = [...rows].sort((a, b) => (b.callDate ?? b.arrival ?? "").localeCompare(a.callDate ?? a.arrival ?? ""));
+  const team = rows.some((r) => r.by);
+  const s = search.trim().toLowerCase(), digits = s.replace(/\D/g, "").slice(-10);
+  const sorted = rows
+    .filter((r) => !s || r.customer.toLowerCase().includes(s) || (!!digits && r.mobile.replace(/\D/g, "").includes(digits)))
+    .sort((a, b) => (b.callDate ?? b.arrival ?? "").localeCompare(a.callDate ?? a.arrival ?? ""));
+  const shown = sorted.slice(0, max);
   return (
+    <>
+    <div className="mb-2 flex flex-wrap items-center gap-2">
+      <input className={inputCls + " max-w-56"} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Naam / mobile" aria-label="Naam ya mobile se dhoondein" />
+      {shown.length !== rows.length ? <span className="text-xs text-mute">{shown.length} / {rows.length} dikh rahi hain</span> : null}
+    </div>
     <div className="overflow-x-auto">
       <table className="w-full min-w-[1000px] text-sm">
         <thead className="text-left text-xs text-mute">
-          <tr>{["Call Date", "Customer", "Source", "Lead aayi", "Attempt", "Outcome", "Status", "Meeting", "Next follow-up", "Q1–Q5", "Remarks"].map((h) => <th key={h} className="whitespace-nowrap py-2 pr-3 font-medium">{h}</th>)}</tr>
+          <tr>{[...(team ? ["Telecaller"] : []), "Call Date", "Customer", "Source", "Lead aayi", "Attempt", "Outcome", "Status", "Meeting fix hui", "Visit ki date", "Next follow-up", "Q1–Q5", "Remarks"].map((h) => <th key={h} className="whitespace-nowrap py-2 pr-3 font-medium">{h}</th>)}</tr>
         </thead>
         <tbody>
-          {sorted.map((r) => (
-            <tr key={r.row} className="border-t border-line align-top">
+          {shown.map((r) => (
+            <tr key={`${r.by ?? ""}${r.row}`} className="border-t border-line align-top">
+              {team ? <td className="whitespace-nowrap py-2 pr-3">{r.by}</td> : null}
               <td className="whitespace-nowrap py-2 pr-3 tabular-nums">{dm(r.callDate)}</td>
               <td className="pr-3"><div className="font-medium">{r.customer || "—"}</div><div className="text-xs text-mute">{[r.leadId, r.mobile, r.area].filter(Boolean).join(" · ")}</div></td>
               <td className="whitespace-nowrap pr-3">{r.source}</td>
@@ -311,6 +325,7 @@ function CallTable({ rows }: { rows: CallRow[] }) {
               <td className="pr-3 tabular-nums">{r.attempt || "—"}</td>
               <td className="whitespace-nowrap pr-3">{r.outcome || "—"}</td>
               <td className="whitespace-nowrap pr-3">{r.status || "—"}</td>
+              <td className="whitespace-nowrap pr-3 tabular-nums">{dm(r.fixDate)}</td>
               <td className="whitespace-nowrap pr-3 tabular-nums">{dm(r.visitDate)}</td>
               <td className="whitespace-nowrap pr-3 tabular-nums">{dm(r.next)}{r.fuDone ? " ✓" : ""}</td>
               <td className="whitespace-nowrap pr-3 text-xs">{r.q.map((x, i) => <span key={i} className={x ? "text-emerald-700" : "text-accent"}>{x ? "✓" : "✗"}</span>)}</td>
@@ -320,6 +335,8 @@ function CallTable({ rows }: { rows: CallRow[] }) {
         </tbody>
       </table>
     </div>
+    {sorted.length > shown.length ? <button onClick={() => setMax(max + 1000)} className="mt-3 rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-canvas">Aur dikhao ({sorted.length - shown.length} baaki)</button> : null}
+    </>
   );
 }
 

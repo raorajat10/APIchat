@@ -1,10 +1,10 @@
 "use client";
-import { ReactNode, useCallback, useState, useSyncExternalStore } from "react";
+import { ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { FlowLine, LineChart } from "@/components/LineChart";
 import { Badge, Button, Card, Field, Modal, Page, api, inputCls, useLoad } from "@/components/ui";
 import type { DirectorConfig, DirectorReport, TelecallerReport } from "@/lib/director";
 import { AdBucket, AdPick, AdSource, adsFilter } from "@/lib/ads";
-import { nowIst } from "@/lib/review";
+import { CallRow, FvRow, nowIst } from "@/lib/review";
 import { AdsMoneyBox } from "./AdsMoney";
 import { ListOverlay, Num, Review } from "./Review";
 import { WeeklyAds } from "./WeeklyAds";
@@ -48,6 +48,9 @@ export default function Director() {
     window.dispatchEvent(new Event(VIEW_EVENT));
   }
 
+  // A list found newer sheet data: rebuild the report, then reload it in place (the list stays open).
+  const catchUp = () => void api("/api/director?fresh=1").then(reload).catch(() => undefined);
+
   async function refresh() {
     setBusy(true);
     setFresh(Date.now());
@@ -73,7 +76,7 @@ export default function Director() {
       {view !== "dash" ? <Review key={view} view={view} today={r?.today ?? nowIst()} /> : (
         <>
           {error && !r ? <Card className="p-4 text-sm text-accent">{error}</Card> : null}
-          {!r ? <div className="text-sm text-mute">Sheets se data padh rahe hain (10–20 second)...</div> : <Report r={r} admin={!!data?.config} />}
+          {!r ? <div className="text-sm text-mute">Sheets se data padh rahe hain (10–20 second)...</div> : <Report r={r} admin={!!data?.config} onStale={catchUp} />}
         </>
       )}
       {settings && data?.config ? <Settings config={data.config} managers={data.managers ?? []} onClose={() => setSettings(false)} onDone={() => { setSettings(false); setFresh(Date.now()); reload(); }} /> : null}
@@ -81,16 +84,38 @@ export default function Director() {
   );
 }
 
-function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
+// The list behind a Dashboard number: read from the sheet on click with the filter that counts
+// (dashList in lib/director.ts). If the sheet changed since the report, say so and update it.
+type DashPick = { title: string; key: string; when?: "month"; tc?: string; n: number };
+function DashList({ pick, today, onClose, onStale }: { pick: DashPick; today: string; onClose: () => void; onStale: () => void }) {
+  const { data, error } = useLoad<{ calls?: CallRow[]; fv?: FvRow[]; error?: string }>(`/api/director?part=list&key=${encodeURIComponent(pick.key)}&when=${pick.when ?? "today"}&tc=${encodeURIComponent(pick.tc ?? "")}`);
+  const n = data ? (data.fv ?? data.calls ?? []).length : null;
+  const stale = n !== null && n !== pick.n && !data?.error;
+  useEffect(() => {
+    if (stale) onStale();
+    // once per opened list
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stale]);
+  const note = data?.error ? data.error : stale ? `Sheet abhi badli hai: ${pick.n} se ${n} ho gaya. Dashboard bhi update ho raha hai.` : pick.key === "meetings" ? "Jis din customer ne haan ki, usi din gini. Purani meeting par dobara call isme nahi." : undefined;
+  return <ListOverlay today={today} onClose={onClose} o={{ title: pick.title, note, fv: data?.fv, calls: data?.calls, loading: data ? undefined : error || "Sheet se list aa rahi hai..." }} />;
+}
+
+function Report({ r, admin, onStale }: { r: DirectorReport; admin: boolean; onStale: () => void }) {
+  const [pick, setPick] = useState<DashPick | null>(null);
+  const close = useCallback(() => setPick(null), []);
+  const show = (title: string, key: string, n: number, o: { when?: "month"; tc?: string } = {}) => (n ? () => setPick({ title, key, n, ...o }) : undefined);
   const tc = r.presales.filter((t) => t.ok);
   const sum = (f: (t: TelecallerReport) => number) => tc.reduce((a, t) => a + f(t), 0);
   const s = r.sales;
   const orders = s?.people.reduce((a, p) => a + p.orders, 0) ?? 0;
+  const visits = s?.people.reduce((a, p) => a + p.visits, 0) ?? 0;
+  const quotes = s?.people.reduce((a, p) => a + p.quotes, 0) ?? 0;
   const orderTarget = s?.people.reduce((a, p) => a + p.orderTarget, 0) ?? 0;
   const kw = s?.people.reduce((a, p) => a + p.kw, 0) ?? 0;
   const kwText = kwLabel(kw, s?.people.reduce((a, p) => a + (p.noKw || 0), 0) ?? 0);
   return (
     <div className="mx-auto max-w-7xl space-y-5">
+      {pick ? <DashList key={JSON.stringify(pick)} pick={pick} today={r.today} onClose={close} onStale={onStale} /> : null}
       <DataCheck r={r} />
       {r.alerts.length ? (
         <Card className="p-4">
@@ -108,27 +133,27 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
       )}
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
-        <Tile label="Aaj calls" value={sum((t) => t.today.dials)} sub={`Target ${sum((t) => t.target.dials)} · connect ${sum((t) => t.today.connected)}`} />
-        <Tile label="Aaj meetings fix" value={sum((t) => t.today.meetings)} sub={`Target ${sum((t) => t.target.meetings)}`} />
-        <Tile label="Aaj ki site visits" value={s?.todayVisits.length ?? "–"} sub={`${s?.todayVisits.filter((v) => !v.result).length ?? 0} ka result baaki`} />
-        <Tile label="Orders (is mahine)" value={orders} sub={`Target ${orderTarget} · ${kwText}`} tone={orderTarget && pct(orders, orderTarget) < 30 ? "bad" : undefined} />
+        <Tile label="Aaj calls" onClick={show("Aaj ki calls", "calls", sum((t) => t.today.dials))} value={sum((t) => t.today.dials)} sub={`Target ${sum((t) => t.target.dials)} · connect ${sum((t) => t.today.connected)}`} />
+        <Tile label="Aaj meetings fix" onClick={show("Aaj fix hui meetings", "meetings", sum((t) => t.today.meetings))} value={sum((t) => t.today.meetings)} sub={`Target ${sum((t) => t.target.meetings)}`} />
+        <Tile label="Aaj ki site visits" onClick={show("Aaj ki site visits", "fv:todayVisits", s?.todayVisits.length ?? 0)} value={s?.todayVisits.length ?? "–"} sub={`${s?.todayVisits.filter((v) => !v.result).length ?? 0} ka result baaki`} />
+        <Tile label="Orders (is mahine)" onClick={show("Is mahine ke orders", "fv:orders", orders)} value={orders} sub={`Target ${orderTarget} · ${kwText}`} tone={orderTarget && pct(orders, orderTarget) < 30 ? "bad" : undefined} />
         <Tile label="Advance mila (mahina)" value={s ? lakh(s.advanceMonth) : "–"} sub={s ? `Quotes ${lakh(s.quoteMonth)}` : ""} />
         <Tile label="Open pipeline" value={s ? lakh(s.pipeline.value) : "–"} sub={s ? `${s.pipeline.open} deals · ${s.pipeline.overdue} follow-up late` : ""} />
       </div>
 
       <Section title="Sales flow: is mahine" note="Call se order tak, har kadam par kitne aage badhe (%).">
         <FlowLine steps={[
-          { label: "Calls", value: sum((t) => t.month.dials) },
-          { label: "Connected", value: sum((t) => t.month.connected) },
-          { label: "Qualified", value: sum((t) => t.month.qualified), sub: "Hot / Warm / Meeting" },
-          { label: "Meeting fix", value: sum((t) => t.month.meetings) },
-          { label: "Visit hui", value: s?.people.reduce((a, p) => a + p.visits, 0) ?? 0 },
-          { label: "Quotation", value: s?.people.reduce((a, p) => a + p.quotes, 0) ?? 0 },
-          { label: "Order", value: orders, sub: kwText },
+          { label: "Calls", value: sum((t) => t.month.dials), onClick: show("Is mahine ki calls", "calls", sum((t) => t.month.dials), { when: "month" }) },
+          { label: "Connected", value: sum((t) => t.month.connected), onClick: show("Is mahine: connected", "connected", sum((t) => t.month.connected), { when: "month" }) },
+          { label: "Qualified", value: sum((t) => t.month.qualified), onClick: show("Is mahine: qualified", "qualified", sum((t) => t.month.qualified), { when: "month" }), sub: "Hot / Warm / Meeting" },
+          { label: "Meeting fix", value: sum((t) => t.month.meetings), onClick: show("Is mahine fix hui meetings", "meetings", sum((t) => t.month.meetings), { when: "month" }) },
+          { label: "Visit hui", value: visits, onClick: show("Is mahine: visit hui", "fv:visits", visits) },
+          { label: "Quotation", value: quotes, onClick: show("Is mahine: quotation", "fv:quotes", quotes) },
+          { label: "Order", value: orders, onClick: show("Is mahine ke orders", "fv:orders", orders), sub: kwText },
         ]} />
       </Section>
 
-      <Section title="1. Pre-sales & telecalling" note="Telecallers ki apni 'Meri Calling' sheet se. Call Date = aaj wali rows ginti hoti hain.">
+      <Section title="1. Pre-sales & telecalling" note="Telecallers ki apni 'Meri Calling' sheet se. Calls = Call Date aaj. Meeting fix = jis din customer ne haan ki (purani meeting par dobara call nahi gini jaati).">
         <div className="overflow-x-auto">
           <table className="w-full min-w-[720px] text-sm">
             <thead className="text-left text-xs text-mute">
@@ -138,13 +163,13 @@ function Report({ r, admin }: { r: DirectorReport; admin: boolean }) {
               {r.presales.map((t) => (
                 <tr key={t.name} className="border-t border-line align-top">
                   <td className="py-2.5 pr-3 font-medium">{t.name}{!t.ok ? <div className="text-xs font-normal text-accent">Sheet nahi padhi</div> : null}</td>
-                  <td className="pr-3"><Bar v={t.today.dials} of={t.target.dials} /></td>
-                  <td className="pr-3"><Bar v={t.today.connected} of={t.target.connected} /></td>
-                  <td className="pr-3"><Bar v={t.today.qualified} of={t.target.qualified} /></td>
-                  <td className="pr-3"><Bar v={t.today.meetings} of={t.target.meetings} /></td>
-                  <td className={`pr-3 tabular-nums ${t.followupsDue >= 15 ? "font-semibold text-accent" : ""}`}>{t.followupsDue}</td>
-                  <td className="pr-3 tabular-nums">{t.adToday} / <span className={t.adPending ? "font-semibold text-accent" : ""}>{t.adPending}</span></td>
-                  <td className="pr-3 tabular-nums">{t.month.dials} · {t.month.meetings}</td>
+                  <td className="pr-3"><Bar v={t.today.dials} of={t.target.dials} onClick={show(`${t.name}: aaj ki calls`, "calls", t.today.dials, { tc: t.name })} /></td>
+                  <td className="pr-3"><Bar v={t.today.connected} of={t.target.connected} onClick={show(`${t.name}: aaj connected`, "connected", t.today.connected, { tc: t.name })} /></td>
+                  <td className="pr-3"><Bar v={t.today.qualified} of={t.target.qualified} onClick={show(`${t.name}: aaj qualified`, "qualified", t.today.qualified, { tc: t.name })} /></td>
+                  <td className="pr-3"><Bar v={t.today.meetings} of={t.target.meetings} onClick={show(`${t.name}: aaj fix hui meetings`, "meetings", t.today.meetings, { tc: t.name })} /></td>
+                  <td className={`pr-3 tabular-nums ${t.followupsDue >= 15 ? "font-semibold text-accent" : ""}`}><Num n={t.followupsDue} onClick={() => show(`${t.name}: follow-up baaki`, "fuDue", t.followupsDue, { tc: t.name })?.()} /></td>
+                  <td className="pr-3 tabular-nums"><Num n={t.adToday} onClick={() => show(`${t.name}: aaj ki ad leads`, "adToday", t.adToday, { tc: t.name })?.()} /> / <Num n={t.adPending} bad={t.adPending > 0} onClick={() => show(`${t.name}: ad leads bina call`, "adPending", t.adPending, { tc: t.name })?.()} /></td>
+                  <td className="pr-3 tabular-nums"><Num n={t.month.dials} onClick={() => show(`${t.name}: is mahine ki calls`, "calls", t.month.dials, { tc: t.name, when: "month" })?.()} /> · <Num n={t.month.meetings} onClick={() => show(`${t.name}: is mahine fix hui meetings`, "meetings", t.month.meetings, { tc: t.name, when: "month" })?.()} /></td>
                   <td className="text-xs text-mute">{t.lastCall ? dmy(t.lastCall) : "—"}</td>
                 </tr>
               ))}
@@ -442,22 +467,24 @@ function Section({ title, note, children }: { title: string; note?: string; chil
   );
 }
 
-function Tile({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: string; tone?: "bad" }) {
+function Tile({ label, value, sub, tone, onClick }: { label: string; value: ReactNode; sub?: string; tone?: "bad"; onClick?: () => void }) {
+  const Box = onClick ? "button" : "div";
   return (
-    <div className={`rounded-xl border p-3 ${tone === "bad" ? "border-red-200 bg-red-50" : "border-line bg-white"}`}>
+    <Box onClick={onClick} title={onClick ? "List dekho" : undefined} className={`rounded-xl border p-3 text-left ${onClick ? "cursor-pointer hover:border-brand hover:shadow-sm" : ""} ${tone === "bad" ? "border-red-200 bg-red-50" : "border-line bg-white"}`}>
       <div className="text-xs text-mute">{label}</div>
       <div className={`mt-1 text-2xl font-semibold tabular-nums ${tone === "bad" ? "text-accent" : ""}`}>{value}</div>
       {sub ? <div className="truncate text-xs text-mute" title={sub}>{sub}</div> : null}
-    </div>
+      {onClick ? <div className="text-[10px] text-brand">list dekho</div> : null}
+    </Box>
   );
 }
 
-function Bar({ v, of }: { v: number; of: number }) {
+function Bar({ v, of, onClick }: { v: number; of: number; onClick?: () => void }) {
   const p = of ? Math.min(100, pct(v, of)) : 0;
   const color = !of ? "bg-slate-300" : p >= 80 ? "bg-emerald-500" : p >= 50 ? "bg-amber-400" : "bg-accent";
   return (
     <div className="min-w-[84px]">
-      <div className="tabular-nums"><b>{v}</b>{of ? <span className="text-xs text-mute"> / {of}</span> : null}</div>
+      <div className="tabular-nums">{onClick ? <button onClick={onClick} title="List dekho" className="font-bold underline decoration-dotted underline-offset-2 hover:text-brand">{v}</button> : <b>{v}</b>}{of ? <span className="text-xs text-mute"> / {of}</span> : null}</div>
       <div className="mt-1 h-1.5 rounded-full bg-canvas"><div className={`h-1.5 rounded-full ${color}`} style={{ width: `${p}%` }} /></div>
     </div>
   );
