@@ -87,17 +87,18 @@ export function Badge({ children, tone }: { children: ReactNode; tone?: string }
   return <span className={`inline-block whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-medium ${cls}`}>{children}</span>;
 }
 
-export function Page({ title, sub, actions, children }: { title: string; sub?: string; actions?: ReactNode; children: ReactNode }) {
+// fill: the screen lays out and scrolls its own content (Director dashboard).
+export function Page({ title, sub, actions, children, fill }: { title: string; sub?: string; actions?: ReactNode; children: ReactNode; fill?: boolean }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-3 border-b border-line bg-white px-5 py-3.5">
+      <div className={`flex flex-wrap items-center gap-3 border-b border-line bg-white px-5 ${fill ? "py-2 md:py-3" : "py-3.5"}`}>
         <div className="min-w-0 flex-1">
           <h1 className="text-base font-semibold">{title}</h1>
-          {sub ? <p className="text-xs text-mute">{sub}</p> : null}
+          {sub ? <p className={`text-xs text-mute ${fill ? "max-md:line-clamp-2" : ""}`}>{sub}</p> : null}
         </div>
         {actions}
       </div>
-      <div className="min-h-0 flex-1 overflow-auto p-5">{children}</div>
+      <div className={fill ? "min-h-0 flex-1" : "min-h-0 flex-1 overflow-auto p-5"}>{children}</div>
     </div>
   );
 }

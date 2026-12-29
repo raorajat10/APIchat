@@ -19,11 +19,11 @@ export function AdsMoneyBox({ m }: { m: AdsMoney }) {
   const labels = m.days.map((d) => (d.partial ? dd(d.date) + " (aaj)" : dd(d.date)));
   const ch = m.last7.cpl !== null && m.prev7.cpl !== null ? Math.round(((m.last7.cpl - m.prev7.cpl) / m.prev7.cpl) * 100) : null;
   return (
-    <div className="space-y-5">
+    <div className="space-y-3">
       <p className="text-xs text-mute">
         Ledger: {m.first ? dm(m.first) : "—"} se {m.last ? dm(m.last) : "—"} · {m.rows} rows{m.updated ? ` · aakhri update ${m.updated}` : ""}
         {m.skipped ? <span className="text-accent"> · {m.skipped} row chhodi (date / platform samajh nahi aaya)</span> : null}
-        {" · "}Leads = Meta / Google ke hisaab se (form leads), sheet wali leads upar section 5 mein.
+        {" · "}Leads = Meta / Google ke hisaab se (form leads), sheet wali leads Ads → Overview mein.
       </p>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
         <Tile label="Aaj ab tak" m={m.today} sub={m.today ? `${m.updated?.slice(11) ?? ""} tak · din abhi chal raha` : "Aaj ki row abhi ledger mein nahi"} />
@@ -32,8 +32,8 @@ export function AdsMoneyBox({ m }: { m: AdsMoney }) {
         <Tile label="Is mahine (aaj tak)" m={m.month} />
         <Tile label="Shuru se kul" m={m.all} />
       </div>
-      <GoodTable m={m} />
-      <div className="grid gap-5 lg:grid-cols-2">
+      <div className="rounded-xl border border-line bg-white p-4"><GoodTable m={m} /></div>
+      <div className="grid gap-3 lg:grid-cols-2">
         <Box title="Roz ka kharcha: Meta vs Google (30 din)">
           <LineChart labels={labels} format={inr} series={(["Meta", "Google"] as const).map((p) => ({ name: p, values: m.days.map((d) => d[p]), color: COLOR[p] }))} />
         </Box>
@@ -41,13 +41,14 @@ export function AdsMoneyBox({ m }: { m: AdsMoney }) {
           <LineChart labels={labels} series={(["Meta", "Google"] as const).map((p) => ({ name: p, values: m.days.map((d) => d[`${p}Leads`]), color: COLOR[p] }))} />
         </Box>
       </div>
-      <p className="-mt-3 text-[11px] text-mute">Aaj ka din abhi chal raha hai: aaj ka point sirf tab dikhta hai jab ledger mein aaj ki row ho (us waqt tak ka kharcha), warna khaali, 0 nahi.</p>
+      <p className="text-[11px] text-mute">Aaj ka din abhi chal raha hai: aaj ka point sirf tab dikhta hai jab ledger mein aaj ki row ho (us waqt tak ka kharcha), warna khaali, 0 nahi.</p>
 
-      <div>
+      <div className="grid items-start gap-3 xl:grid-cols-2">
+      <div className="min-w-0 rounded-xl border border-line bg-white p-4">
         <h3 className="mb-2 text-xs font-semibold text-mute">AD WISE: PICHHLE {MONEY_RULES.adDays} DIN (aaj ke bina)</h3>
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[640px] text-sm">
-            <thead><tr className="text-left text-xs text-mute"><th className="py-1.5 pr-3 font-medium">Ad</th><th className="pr-3 font-medium">Kharcha</th><th className="pr-3 font-medium">Leads</th><th className="pr-3 font-medium">₹ / lead</th><th className="pr-3 font-medium">Clicks</th><th className="font-medium">Aaj ab tak</th></tr></thead>
+        <div className="max-h-[60dvh] overflow-auto">
+          <table className="w-full min-w-[560px] text-sm">
+            <thead className="sticky top-0 z-[1] bg-white"><tr className="text-right text-xs text-mute"><th className="py-1.5 pr-3 text-left font-medium">Ad</th><th className="pr-3 font-medium">Kharcha</th><th className="pr-3 font-medium">Leads</th><th className="pr-3 font-medium">₹ / lead</th><th className="pr-3 font-medium">Clicks</th><th className="font-medium">Aaj ab tak</th></tr></thead>
             <tbody>
               {m.ads.map((a) => (
                 <tr key={a.platform + a.adSet + a.ad} className={`border-t border-line ${a.flag === "waste" ? "bg-red-50" : a.flag === "best" ? "bg-emerald-50" : ""}`}>
@@ -56,11 +57,11 @@ export function AdsMoneyBox({ m }: { m: AdsMoney }) {
                       {a.flag === "waste" ? <span className="text-xs font-semibold text-accent">· paisa ja raha, lead nahi</span> : a.flag === "best" ? <span className="text-xs font-semibold text-emerald-700">· sabse sasti lead</span> : null}</div>
                     {a.ad && a.ad !== "(campaign)" ? <div className="truncate pl-3.5 text-xs text-mute" title={a.adSet}>{a.adSet}</div> : null}
                   </td>
-                  <td className="pr-3 tabular-nums">{inr(a.spend)}</td>
-                  <td className="pr-3 tabular-nums">{a.leads}</td>
-                  <td className="pr-3 tabular-nums">{money(a.cpl)}</td>
-                  <td className="pr-3 tabular-nums">{a.clicks}</td>
-                  <td className="tabular-nums text-mute">{a.today ? inr(a.today) : "—"}</td>
+                  <td className="pr-3 text-right tabular-nums">{inr(a.spend)}</td>
+                  <td className="pr-3 text-right tabular-nums">{a.leads}</td>
+                  <td className="pr-3 text-right tabular-nums">{money(a.cpl)}</td>
+                  <td className="pr-3 text-right tabular-nums">{a.clicks}</td>
+                  <td className="text-right tabular-nums text-mute">{a.today ? inr(a.today) : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -69,11 +70,12 @@ export function AdsMoneyBox({ m }: { m: AdsMoney }) {
         </div>
       </div>
 
-      <div>
+      <div className="min-w-0 rounded-xl border border-line bg-white p-4">
         <h3 className="mb-2 text-xs font-semibold text-mute">ADS MEIN BADLAV (Ads Changes Log) · pehle {MONEY_RULES.windowDays} din vs baad ke {MONEY_RULES.windowDays} din</h3>
         {!m.changes.length ? <p className="text-sm text-mute">{m.changesTab ? "Changes Log mein abhi koi badlav nahi." : "'Ads Changes Log' tab nahi mila."}</p> : (
-          <ul className="space-y-2">{m.changes.map((c, i) => <Change key={i} c={c} />)}</ul>
+          <ul className="max-h-[60dvh] space-y-2 overflow-auto">{m.changes.map((c, i) => <Change key={i} c={c} />)}</ul>
         )}
+      </div>
       </div>
     </div>
   );
@@ -150,5 +152,5 @@ function Change({ c }: { c: MoneyChange }) {
 }
 
 function Box({ title, children }: { title: string; children: ReactNode }) {
-  return <div><h3 className="mb-2 text-xs font-semibold text-mute">{title.toUpperCase()}</h3>{children}</div>;
+  return <div className="min-w-0 rounded-xl border border-line bg-white p-3"><h3 className="mb-2 text-xs font-semibold text-mute">{title.toUpperCase()}</h3>{children}</div>;
 }

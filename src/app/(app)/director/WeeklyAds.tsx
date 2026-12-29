@@ -34,7 +34,7 @@ export function WeeklyAds({ today }: { today: string }) {
   const set = (k: "from" | "to", val: string) => ISO_DAY.test(val) && setRange({ ...range, [k]: val });
 
   return (
-    <div className="mt-6 space-y-4 border-t border-line pt-5">
+    <div className="space-y-3 rounded-xl border border-line bg-white p-4">
       <div className="flex flex-wrap items-end gap-3">
         <h3 className="mr-auto text-sm font-semibold">Ads ka hisaab: hafta-vaar</h3>
         <label className="text-xs text-mute">From<input type="date" className={inputCls + " mt-1 w-40"} value={range.from} max={range.to} onChange={(e) => set("from", e.target.value)} /></label>
@@ -59,9 +59,9 @@ export function WeeklyAds({ today }: { today: string }) {
             <Tile label="Cost per order" value={money(v.total.cpo)} sub={`${v.total.orders} orders · ${v.total.kw} kW`} />
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-line">
+          <div className="max-h-[60dvh] overflow-auto rounded-xl border border-line">
             <table className="w-full min-w-[1080px] text-sm tabular-nums">
-              <thead className="bg-canvas text-left text-xs text-mute">
+              <thead className="sticky top-0 z-[1] bg-canvas text-right text-xs text-mute [&_th:first-child]:text-left">
                 <tr>
                   {["Hafta", "Kharcha", "Leads", "Kamzor", "Call hui", "Connected", "Meeting fix", "Visit", "Order", "kW", "₹/lead", "₹/meeting", "₹/order"].map((h) => <th key={h} className="whitespace-nowrap px-3 py-2 font-medium">{h}</th>)}
                 </tr>
@@ -91,7 +91,7 @@ export function WeeklyAds({ today }: { today: string }) {
 function Line({ r, total }: { r: WeekRow; total?: boolean }) {
   const cell = "whitespace-nowrap px-3 py-2";
   return (
-    <tr className={`border-t border-line ${total ? "bg-canvas font-semibold" : ""}`}>
+    <tr className={`border-t border-line text-right [&>td:first-child]:text-left ${total ? "bg-canvas font-semibold" : ""}`}>
       <td className={cell}>
         {total ? "Kul" : `${dm(r.start)} – ${dm(r.end)}`}
         {!total && r.ripening ? <span className="ml-1.5 rounded bg-amber-100 px-1 text-[10px] font-normal text-amber-800" title={`Is hafte ki leads ${ADS_RULES.ripeningDays} din se nayi hain: meeting / order abhi aa rahe hain`}>pak raha hai</span> : null}

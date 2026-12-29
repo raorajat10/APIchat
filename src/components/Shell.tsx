@@ -25,6 +25,8 @@ export default function Shell({ user, dryRun, children }: { user: User; dryRun: 
   const path = usePathname();
   const router = useRouter();
   const nav = NAV.filter((n) => n.roles.includes(user.role));
+  // The Director dashboard has its own menu: from md up this one shrinks to a narrow icon rail.
+  const rail = path.startsWith("/director");
   const allowed = nav.some((n) => path.startsWith(n.href));
   const { data } = useLoad<{ counts: { unread: number; needs: number } }>("/api/chats?filter=none", 15000);
   const home = nav[0]?.href ?? "/leads";
@@ -38,10 +40,10 @@ export default function Shell({ user, dryRun, children }: { user: User; dryRun: 
   }
   return (
     <div className="flex h-screen flex-col md:flex-row">
-      <aside className="flex shrink-0 items-center gap-1 border-b border-line bg-white px-2 py-1.5 md:w-56 md:flex-col md:items-stretch md:border-b-0 md:border-r md:p-3">
-        <div className="flex items-center gap-2 px-1 md:mb-4 md:px-2 md:py-1">
+      <aside className={`flex shrink-0 items-center gap-1 border-b border-line bg-white px-2 py-1.5 md:flex-col md:items-stretch md:border-b-0 md:border-r ${rail ? "md:w-14 md:p-1.5" : "md:w-56 md:p-3"}`}>
+        <div className={`flex items-center gap-2 px-1 md:mb-4 md:py-1 ${rail ? "md:justify-center md:px-0" : "md:px-2"}`}>
           <Image src="/logo.png" alt="Sarvatra Energy" width={38} height={32} priority />
-          <div className="hidden leading-tight md:block">
+          <div className={`hidden leading-tight ${rail ? "" : "md:block"}`}>
             <div className="text-sm font-semibold">WhatsApp Desk</div>
             <div className="text-[11px] text-mute">Sarvatra Energy</div>
           </div>
@@ -50,15 +52,23 @@ export default function Shell({ user, dryRun, children }: { user: User; dryRun: 
           {nav.map((n) => {
             const on = path.startsWith(n.href);
             return (
-              <Link key={n.href} href={n.href} className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm ${on ? "bg-brand-soft font-semibold text-brand" : "text-ink hover:bg-canvas"}`}>
+              <Link key={n.href} href={n.href} title={rail ? n.label : undefined} aria-label={rail ? n.label : undefined} className={`flex items-center gap-2 whitespace-nowrap rounded-lg px-3 py-2 text-sm ${rail ? "relative md:justify-center md:px-0" : ""} ${on ? "bg-brand-soft font-semibold text-brand" : "text-ink hover:bg-canvas"}`}>
                 <span className="hidden w-4 text-center md:inline">{n.icon}</span>
-                {n.label}
-                {n.href === "/inbox" && data?.counts?.needs ? <span className="ml-auto rounded-full bg-accent px-1.5 text-[11px] font-semibold text-white">{data.counts.needs}</span> : null}
+                {rail ? <span className="md:hidden">{n.label}</span> : n.label}
+                {n.href === "/inbox" && data?.counts?.needs ? <span className={`ml-auto rounded-full bg-accent px-1.5 text-[11px] font-semibold text-white ${rail ? "md:absolute md:-top-0.5 md:right-0 md:px-1 md:text-[10px]" : ""}`}>{data.counts.needs}</span> : null}
               </Link>
             );
           })}
         </nav>
-        <div className="hidden border-t border-line pt-3 md:block">
+        {rail ? (
+          <div className="hidden border-t border-line pt-2 text-center md:block">
+            {dryRun ? <div title="Test mode: WhatsApp abhi connect nahi hai. Koi message asli customer ko nahi jayega." className="mb-1 rounded bg-amber-50 py-0.5 text-[10px] font-semibold text-amber-800">TEST</div> : null}
+            <button onClick={logout} title={`Logout (${user.name})`} aria-label="Logout" className="inline-flex rounded-lg p-2.5 text-mute hover:bg-canvas">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9" /></svg>
+            </button>
+          </div>
+        ) : null}
+        <div className={`hidden border-t border-line pt-3 ${rail ? "" : "md:block"}`}>
           {dryRun ? <div className="mb-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-snug text-amber-800">Test mode: WhatsApp abhi connect nahi hai. Koi message asli customer ko nahi jayega.</div> : null}
           <div className="px-2 text-sm font-medium">{user.name}</div>
           <div className="px-2 text-[11px] capitalize text-mute">{user.role}</div>

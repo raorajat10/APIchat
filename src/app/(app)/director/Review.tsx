@@ -42,8 +42,8 @@ export function Review({ view, today }: { view: "tl" | "tc"; today: string }) {
   const set = (k: "from" | "to", v: string) => ISO.test(v) && setRange({ ...range, [k]: v });
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5">
-      <Card className="flex flex-wrap items-end gap-3 p-4">
+    <div className="space-y-3">
+      <Card className="flex flex-wrap items-end gap-3 px-4 py-3">
         <div className="flex flex-wrap gap-2">
           {quick.map(([label, r]) => <Chip key={label} on={r.from === range.from && r.to === range.to} onClick={() => setRange(r)}>{label}</Chip>)}
         </div>
@@ -104,6 +104,7 @@ function TlScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
         </Card>
       ) : null}
 
+      <div className="grid items-start gap-3 xl:grid-cols-2">
       <Section title="2. Source ke hisaab se" note="kW = order ka kW · Quote = jo meeting hui unka quote">
         <Table head={["Source", "Fix", "Hui", "Order", "Close %", "kW", "Quote"]}>
           {t.sources.map((s) => (
@@ -136,6 +137,8 @@ function TlScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
           </>
         )}
       </Section>
+
+      </div>
 
       <Section title={`4. List: meeting hui par close nahi (${list.length})`} note="Bada quote upar. Next Step aur Remarks poore.">
         <FvTable rows={list} today={d.today} />
@@ -179,6 +182,7 @@ function TcScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
         <p className="mt-2 text-xs text-mute">Call Date sheet mein har dobara call par badal jaati hai, isliye calls aakhri call ki date se gini jaati hain. Meeting usi din gini jaati hai jis din customer ne haan ki (Remarks ka &quot;Meeting fix:&quot;); purani meeting par dobara call nayi meeting nahi hai.</p>
       </Section>
 
+      <div className="grid items-start gap-3 xl:grid-cols-2">
       <Section title={`2. Meetings kis source se (${t.meetings})`}>
         <Table head={["Source", "Meetings", "%"]}>
           {t.sources.filter((s) => s.n || ["Meta", "Google/Website", "Cold calling"].includes(s.source)).map((s) => (
@@ -192,7 +196,7 @@ function TcScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
       </Section>
 
       <Section title="3. Meeting ki quality" note={`Field Visits, column Q = ${t.name}, Visit Date range mein`}>
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-3">
           <Big label="Field Visits mein meetings" n={q.fix} onClick={fv("Field Visits meetings", "all")} />
           <Big label="Meeting hui" n={q.held} sub={pc(q.heldPct)} onClick={fv("meeting hui", "held")} />
           <Big label="No-show" n={q.noShow} sub={pc(q.noShowPct)} onClick={fv("no-show", "noShow")} bad={(q.noShowPct ?? 0) >= 25} />
@@ -209,6 +213,9 @@ function TcScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
         </div>
       </Section>
 
+      </div>
+
+      <div className="grid items-start gap-3 xl:grid-cols-2">
       <Section title={`4. Ad lead par speed (${t.adLeads} ad leads aayi)`} note="Lead aane ki tareekh se call tak">
         <div className="flex flex-wrap gap-2 text-sm">
           {t.speed.map((s) => (
@@ -227,6 +234,8 @@ function TcScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
         </div>
       </Section>
 
+      </div>
+
       <Section title={`6. Meetings jo "Decision maker" wajah se nahi hui close (${q.decision})`}>
         <FvTable rows={sortFv(tlFilter(t.fv, `tc:${t.name}:decision`, d.today))} today={d.today} empty="Is range mein koi nahi." />
       </Section>
@@ -235,6 +244,9 @@ function TcScreen({ d, open }: { d: Data; open: (o: Open) => void }) {
 }
 
 // ---------------- lists ----------------
+// A long list scrolls inside its own box; its header stays visible.
+const LONG = "max-h-[70dvh] overflow-auto";
+const STICKY = "sticky top-0 z-[1] bg-white text-left text-xs text-mute";
 const sortFv = (rows: FvRow[]) => [...rows].sort((a, b) => b.date.localeCompare(a.date) || b.quote - a.quote);
 
 export function ListOverlay({ o, today, onClose }: { o: Open; today: string; onClose: () => void }) {
@@ -261,10 +273,10 @@ export function ListOverlay({ o, today, onClose }: { o: Open; today: string; onC
 function FvTable({ rows, today, empty = "Koi row nahi." }: { rows: FvRow[]; today: string; empty?: string }) {
   if (!rows.length) return <p className="text-sm text-mute">{empty}</p>;
   return (
-    <div className="overflow-x-auto">
+    <div className={LONG}>
       <table className="w-full min-w-[1100px] text-sm">
-        <thead className="text-left text-xs text-mute">
-          <tr>{["Visit", "Customer", "Source", "kW", "Quote", "Result", "Next Step", "Remarks", "Wajah", "Din", "Done By", "Telecaller"].map((h) => <th key={h} className="whitespace-nowrap py-2 pr-3 font-medium">{h}</th>)}</tr>
+        <thead className={STICKY}>
+          <tr>{["Visit", "Customer", "Source", "kW", "Quote", "Result", "Next Step", "Remarks", "Wajah", "Din", "Done By", "Telecaller"].map((h) => <th key={h} className={`whitespace-nowrap py-2 pr-3 font-medium ${["kW", "Quote", "Din"].includes(h) ? "text-right" : ""}`}>{h}</th>)}</tr>
         </thead>
         <tbody>
           {rows.map((r) => {
@@ -274,13 +286,13 @@ function FvTable({ rows, today, empty = "Koi row nahi." }: { rows: FvRow[]; toda
                 <td className="whitespace-nowrap py-2 pr-3 tabular-nums">{dm(r.date)}{r.orderOn && r.orderOn !== r.date ? <div className="text-xs text-mute">order {dm(r.orderOn)}</div> : null}</td>
                 <td className="pr-3"><div className="font-medium">{r.customer || "—"}</div><div className="text-xs text-mute">{[r.leadId, r.mobile, r.area].filter(Boolean).join(" · ")}</div></td>
                 <td className="whitespace-nowrap pr-3">{r.source}</td>
-                <td className="pr-3 tabular-nums">{r.kw || (r.bucket === "order" ? <span className="text-accent">khaali</span> : "—")}</td>
-                <td className="whitespace-nowrap pr-3 tabular-nums">{r.quote ? inr(r.quote) : "—"}</td>
+                <td className="pr-3 text-right tabular-nums">{r.kw || (r.bucket === "order" ? <span className="text-accent">khaali</span> : "—")}</td>
+                <td className="whitespace-nowrap pr-3 text-right tabular-nums">{r.quote ? inr(r.quote) : "—"}</td>
                 <td className={`whitespace-nowrap pr-3 ${r.bucket === "order" ? "text-emerald-700" : r.bucket === "blank" ? "text-accent" : ""}`}>{r.result || "khaali"}</td>
                 <td className="min-w-[200px] max-w-[320px] whitespace-pre-wrap break-words pr-3">{r.nextStep || <span className="text-mute">—</span>}</td>
                 <td className="min-w-[220px] max-w-[380px] whitespace-pre-wrap break-words pr-3 text-xs text-slate-600">{r.remarks || "—"}</td>
                 <td className="pr-3">{r.groups.map((g) => <span key={g} className={`mb-1 mr-1 inline-block whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] ${g === UNCLEAR ? "bg-red-100 text-red-800" : "bg-blue-50 text-blue-800"}`}>{g}</span>)}</td>
-                <td className={`pr-3 tabular-nums ${flags.includes("noFollowUp") ? "font-semibold text-accent" : ""}`} title={flags.includes("noFollowUp") ? FLAGS.noFollowUp : ""}>{r.date ? Math.max(0, daysBetween(r.date, today)) : "—"}</td>
+                <td className={`pr-3 text-right tabular-nums ${flags.includes("noFollowUp") ? "font-semibold text-accent" : ""}`} title={flags.includes("noFollowUp") ? FLAGS.noFollowUp : ""}>{r.date ? Math.max(0, daysBetween(r.date, today)) : "—"}</td>
                 <td className={`whitespace-nowrap pr-3 ${r.by ? "" : "text-accent"}`}>{byName(r)}</td>
                 <td className="whitespace-nowrap">{r.telecaller || "—"}</td>
               </tr>
@@ -309,10 +321,10 @@ function CallTable({ rows }: { rows: CallRow[] }) {
       <input className={inputCls + " max-w-56"} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Naam / mobile" aria-label="Naam ya mobile se dhoondein" />
       {shown.length !== rows.length ? <span className="text-xs text-mute">{shown.length} / {rows.length} dikh rahi hain</span> : null}
     </div>
-    <div className="overflow-x-auto">
+    <div className={LONG}>
       <table className="w-full min-w-[1000px] text-sm">
-        <thead className="text-left text-xs text-mute">
-          <tr>{[...(team ? ["Telecaller"] : []), "Call Date", "Customer", "Source", "Lead aayi", "Attempt", "Outcome", "Status", "Meeting fix hui", "Visit ki date", "Next follow-up", "Q1–Q5", "Remarks"].map((h) => <th key={h} className="whitespace-nowrap py-2 pr-3 font-medium">{h}</th>)}</tr>
+        <thead className={STICKY}>
+          <tr>{[...(team ? ["Telecaller"] : []), "Call Date", "Customer", "Source", "Lead aayi", "Attempt", "Outcome", "Status", "Meeting fix hui", "Visit ki date", "Next follow-up", "Q1–Q5", "Remarks"].map((h) => <th key={h} className={`whitespace-nowrap py-2 pr-3 font-medium ${h === "Attempt" ? "text-right" : ""}`}>{h}</th>)}</tr>
         </thead>
         <tbody>
           {shown.map((r) => (
@@ -322,7 +334,7 @@ function CallTable({ rows }: { rows: CallRow[] }) {
               <td className="pr-3"><div className="font-medium">{r.customer || "—"}</div><div className="text-xs text-mute">{[r.leadId, r.mobile, r.area].filter(Boolean).join(" · ")}</div></td>
               <td className="whitespace-nowrap pr-3">{r.source}</td>
               <td className="whitespace-nowrap pr-3 tabular-nums">{r.arrival ? `${dm(r.arrival)} ${r.arrivalTime}` : "—"}</td>
-              <td className="pr-3 tabular-nums">{r.attempt || "—"}</td>
+              <td className="pr-3 text-right tabular-nums">{r.attempt || "—"}</td>
               <td className="whitespace-nowrap pr-3">{r.outcome || "—"}</td>
               <td className="whitespace-nowrap pr-3">{r.status || "—"}</td>
               <td className="whitespace-nowrap pr-3 tabular-nums">{dm(r.fixDate)}</td>
@@ -351,15 +363,15 @@ const AD_COLS: AdCol[] = [
   { h: "Bill", v: (r) => r.bill },
   { h: "Area", v: (r) => r.area, cls: "min-w-[110px]" },
   { h: "Kiski sheet", v: (r) => r.sheet },
-  { h: "Call (kitni try)", v: (r) => (r.called ? r.attempts : 0), cell: (r) => (r.called ? r.attempts : <span className="text-accent">nahi hui</span>), cls: "whitespace-nowrap tabular-nums" },
+  { h: "Call (kitni try)", v: (r) => (r.called ? r.attempts : 0), cell: (r) => (r.called ? r.attempts : <span className="text-accent">nahi hui</span>), cls: "whitespace-nowrap text-right tabular-nums" },
   { h: "Aakhri call", v: (r) => r.lastCall ?? "", cell: (r) => dm(r.lastCall), cls: "whitespace-nowrap tabular-nums" },
   { h: "Outcome", v: (r) => r.outcome, cls: "min-w-[110px]" },
   { h: "Lead Status", v: (r) => r.status, cls: "min-w-[110px]" },
   { h: "Meeting / visit", v: (r) => r.visitDate ?? "", cell: (r) => dm(r.visitDate), cls: "whitespace-nowrap tabular-nums" },
   { h: "Kaun gaya", v: (r) => r.consultant },
   { h: "Result", v: (r) => r.result, cls: "min-w-[100px]" },
-  { h: "kW", v: (r) => r.kw, cell: (r) => r.kw || (r.order ? <span className="text-accent">khaali</span> : "—"), cls: "tabular-nums" },
-  { h: "Quote", v: (r) => r.quote, cell: (r) => (r.quote ? inr(r.quote) : "—"), cls: "whitespace-nowrap tabular-nums" },
+  { h: "kW", v: (r) => r.kw, cell: (r) => r.kw || (r.order ? <span className="text-accent">khaali</span> : "—"), cls: "text-right tabular-nums" },
+  { h: "Quote", v: (r) => r.quote, cell: (r) => (r.quote ? inr(r.quote) : "—"), cls: "whitespace-nowrap text-right tabular-nums" },
   { h: "Next Step / Remarks", v: (r) => r.text, cls: "min-w-[320px] max-w-[460px] whitespace-pre-wrap break-words text-xs text-slate-600" },
 ];
 const WHY_COL: AdCol = { h: "Kyun kamzor", v: (r) => r.why.join(", "), cls: "min-w-[140px] text-accent" };
@@ -399,11 +411,11 @@ function AdTable({ rows, why, file }: { rows: AdLeadRow[]; why?: boolean; file: 
         {shown.length !== rows.length ? <span className="text-xs text-mute">{shown.length} / {rows.length} dikh rahi hain</span> : null}
         <button onClick={download} className="ml-auto rounded-lg border border-line px-3 py-1.5 text-sm hover:bg-canvas">CSV download</button>
       </div>
-      <div className="overflow-x-auto">
+      <div className={LONG}>
         <table className="w-full min-w-[1700px] text-sm">
-          <thead className="text-left text-xs text-mute">
+          <thead className={STICKY}>
             <tr>{cols.map((c) => (
-              <th key={c.h} className="whitespace-nowrap py-2 pr-3 font-medium" aria-sort={sort.h === c.h ? (sort.desc ? "descending" : "ascending") : undefined}>
+              <th key={c.h} className={`whitespace-nowrap py-2 pr-3 font-medium ${c.cls?.includes("text-right") ? "text-right" : ""}`} aria-sort={sort.h === c.h ? (sort.desc ? "descending" : "ascending") : undefined}>
                 <button className="hover:text-brand" onClick={() => setSort({ h: c.h, desc: sort.h === c.h ? !sort.desc : false })}>{c.h}{sort.h === c.h ? (sort.desc ? " ↓" : " ↑") : ""}</button>
               </th>
             ))}</tr>
@@ -424,7 +436,7 @@ function AdTable({ rows, why, file }: { rows: AdLeadRow[]; why?: boolean; file: 
 // ---------------- small pieces ----------------
 function Section({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
-    <Card className="p-4 md:p-5">
+    <Card className="min-w-0 p-4">
       <div className="mb-3 flex flex-wrap items-baseline gap-x-3">
         <h2 className="text-sm font-semibold">{title}</h2>
         {note ? <span className="text-xs text-mute">{note}</span> : null}
@@ -437,7 +449,7 @@ function Section({ title, note, children }: { title: string; note?: string; chil
 function Table({ head, children }: { head: string[]; children: ReactNode }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[520px] text-sm">
+      <table className="w-full min-w-[480px] text-sm [&_td:not(:first-child)]:text-right [&_th:not(:first-child)]:text-right">
         <thead className="text-left text-xs text-mute"><tr>{head.map((h) => <th key={h} className="py-2 pr-3 font-medium">{h}</th>)}</tr></thead>
         <tbody>{children}</tbody>
       </table>
