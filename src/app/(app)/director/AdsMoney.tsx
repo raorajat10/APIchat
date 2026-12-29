@@ -1,7 +1,7 @@
 "use client";
 import { ReactNode } from "react";
 import { LineChart } from "@/components/LineChart";
-import { MONEY_RULES, type AdsMoney, type Money, type MoneyChange, type MoneyWindow } from "@/lib/adsMoney";
+import { MONEY_RULES, type AdsMoney, type GoodLeads, type Money, type MoneyChange, type MoneyWindow } from "@/lib/adsMoney";
 
 // "Ads ka Paisa" (owner's request 18 Dec 2026). Admin only. Data: "Ads Ledger" +
 // "Ads Changes Log" tabs of the Website Leads sheet, read-only.
@@ -32,6 +32,7 @@ export function AdsMoneyBox({ m }: { m: AdsMoney }) {
         <Tile label="Is mahine (aaj tak)" m={m.month} />
         <Tile label="Shuru se kul" m={m.all} />
       </div>
+      <GoodTable m={m} />
       <div className="grid gap-5 lg:grid-cols-2">
         <Box title="Roz ka kharcha: Meta vs Google (30 din)">
           <LineChart labels={labels} format={inr} series={(["Meta", "Google"] as const).map((p) => ({ name: p, values: m.days.map((d) => d[p]), color: COLOR[p] }))} />
@@ -90,6 +91,41 @@ function Tile({ label, m, sub, bad }: { label: string; m: Money | null; sub?: st
   );
 }
 
+const TONE = { green: "bg-emerald-100 text-emerald-800", yellow: "bg-amber-100 text-amber-800", red: "bg-red-100 text-red-800" };
+const GoodCost = ({ g }: { g: GoodLeads }) => <span className={`inline-block whitespace-nowrap rounded-md px-1.5 py-0.5 font-semibold tabular-nums ${g.tone ? TONE[g.tone] : ""}`}>{money(g.cost)}</span>;
+
+// "Kaam ki leads" (owner's rule 29 Dec 2026): Jaipur + own house + bill Rs 1,500 or more.
+function GoodTable({ m }: { m: AdsMoney }) {
+  const g = m.good;
+  const rows: [string, GoodLeads | null | undefined, string][] = [["Aaj ab tak", g?.today, m.today ? `kharcha ${m.updated?.slice(11) ?? ""} tak ka` : "aaj ka kharcha abhi ledger mein nahi"], ["Pichhle 7 din", g?.last7, "aaj ke bina"]];
+  return (
+    <div>
+      <h3 className="mb-2 text-xs font-semibold text-mute">KAAM KI LEADS (sirf Meta)</h3>
+      {!g?.ok ? <p className="text-sm text-mute">Priyanshi ki sheet ka &apos;Website Leads&apos; tab abhi nahi padha ja saka.</p> : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-sm tabular-nums">
+            <thead className="text-right text-xs text-mute"><tr><th className="py-1.5 pr-3 text-left font-medium">Kab</th><th className="pr-3 font-medium">Leads</th><th className="pr-3 font-medium">Kaam ki leads</th><th className="pr-3 font-medium">Kaam ki %</th><th className="pr-3 font-medium">Meta kharcha</th><th className="font-medium">₹ / kaam ki lead</th></tr></thead>
+            <tbody>
+              {rows.map(([label, x, note]) => (
+                <tr key={label} className="border-t border-line text-right">
+                  <td className="py-2 pr-3 text-left"><span className="font-medium">{label}</span> <span className="text-xs text-mute">· {note}</span></td>
+                  {x ? <><td className="pr-3">{x.leads}</td><td className="pr-3 font-semibold">{x.good}</td><td className="pr-3">{x.pct === null ? "—" : x.pct + "%"}</td><td className="pr-3">{x.spend ? inr(x.spend) : "—"}</td><td><GoodCost g={x} /></td></>
+                    : <td colSpan={5} className="text-mute">in dinon ki leads us tab mein poori nahi hain</td>}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="mt-1.5 text-[11px] text-mute">Kaam ki lead = Jaipur + apna ghar + bill ₹1,500 ya zyada (Priyanshi ki sheet mein &quot;Quality: Achhi&quot;). ₹{MONEY_RULES.goodCheap} se kam <span className="text-emerald-700">hara</span>, ₹{MONEY_RULES.goodCheap}–{MONEY_RULES.goodDear} <span className="text-amber-700">peela</span>, usse zyada <span className="text-accent">laal</span>.</p>
+    </div>
+  );
+}
+
+function Good({ g }: { g?: GoodLeads | null }) {
+  return <div className="mt-0.5"><span className="text-mute">Kaam ki (Meta): </span>{g ? <>{g.good} leads · <GoodCost g={g} />/kaam ki lead</> : <span className="text-mute">data nahi</span>}</div>;
+}
+
 function Change({ c }: { c: MoneyChange }) {
   const w = (x: MoneyWindow | null) => (x ? `${inr(x.perDay)}/din · ${x.leads} leads · ${money(x.cpl)}/lead` : "—");
   const better = c.before?.cpl != null && c.after?.cpl != null ? c.after.cpl < c.before.cpl : null;
@@ -105,8 +141,8 @@ function Change({ c }: { c: MoneyChange }) {
       {c.why ? <div className="text-xs text-mute">Kyun: {c.why}</div> : null}
       {c.on.length ? (
         <div className="mt-1.5 grid gap-1 text-xs sm:grid-cols-2">
-          <div><span className="text-mute">Pehle: </span>{w(c.before)}</div>
-          <div><span className="text-mute">Baad: </span>{c.after ? <span className={better === null ? "" : better ? "font-semibold text-emerald-700" : "font-semibold text-accent"}>{w(c.after)}{c.after.days < MONEY_RULES.windowDays ? ` (${c.after.days} din)` : ""}</span> : <span className="text-mute">abhi poora din nahi guzra</span>}</div>
+          <div><span className="text-mute">Pehle: </span>{w(c.before)}{c.before && c.on.includes("Meta") ? <Good g={c.beforeGood} /> : null}</div>
+          <div><span className="text-mute">Baad: </span>{c.after ? <span className={better === null ? "" : better ? "font-semibold text-emerald-700" : "font-semibold text-accent"}>{w(c.after)}{c.after.days < MONEY_RULES.windowDays ? ` (${c.after.days} din)` : ""}</span> : <span className="text-mute">abhi poora din nahi guzra</span>}{c.after && c.on.includes("Meta") ? <Good g={c.afterGood} /> : null}</div>
         </div>
       ) : <div className="mt-1 text-xs text-mute">Is badlav ka kharcha ledger mein nahi (jaise RBH / Zapier).</div>}
     </li>

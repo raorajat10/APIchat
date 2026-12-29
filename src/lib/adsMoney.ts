@@ -20,7 +20,13 @@ export type MoneyChange = {
   due: boolean; // the result check date has come
   on: Platform[]; // ledger platforms this change is about (empty = not in the ledger, e.g. Google RBH, Zapier)
   before: MoneyWindow | null; after: MoneyWindow | null;
+  beforeGood?: GoodLeads | null; afterGood?: GoodLeads | null; // Meta changes only
 };
+// "Kaam ki leads" (owner's rule 29 Dec 2026): Jaipur + own house + bill Rs 1,500 or more =
+// "Quality: Achhi" in the Message column of Priyanshi's "Website Leads" tab, Source "Meta ad ...".
+// leads = all Meta rows of that tab; spend = Meta spend in the ledger on the same dates (Google
+// leads have no quality mark, so Google's money is not in it).
+export type GoodLeads = { leads: number; good: number; pct: number | null; spend: number; cost: number | null; tone: "green" | "yellow" | "red" | null };
 export type AdsMoney = {
   ok: boolean;
   ledgerTab: boolean; changesTab: boolean;
@@ -34,6 +40,7 @@ export type AdsMoney = {
   days: MoneyDay[]; // last 30 days, oldest first, today last
   ads: MoneyAd[]; // last 7 full days, by spend
   changes: MoneyChange[]; // newest first
+  good?: { ok: boolean; today: GoodLeads | null; last7: GoodLeads | null }; // null = the tab does not have those days' leads
 };
 
 export const MONEY_RULES = {
@@ -42,6 +49,8 @@ export const MONEY_RULES = {
   wasteSpend: 300, // ₹ in the window with 0 leads = "waste"
   bestMinLeads: 3, // "best" = lowest cost per lead with at least this many leads
   windowDays: 3, // before / after a change
+  goodCheap: 100, goodDear: 200, // ₹ per "kaam ki lead": under 100 green, 100-200 yellow, above 200 red
+  goodCover: 0.8, // a day counts only when the tab has at least this share of the leads Meta reports for it
 };
 
 const num = (s: string) => {
@@ -115,8 +124,43 @@ function span(rows: LedgerRow[], on: Platform[], from: string, to: string): Mone
   return { days, spend: s.spend, perDay: Math.round(s.spend / days), leads: s.leads, cpl: s.cpl };
 }
 
-export function adsMoney(ledgerRows: string[][] | null, changeRows: string[][] | null, today: string): AdsMoney {
+// One entry per Meta lead of the quality tab. The team's own test rows are not leads.
+export function parseQuality(rows: string[][]): { date: string; good: boolean }[] {
+  const h = headerAt(rows, /^\s*received/i);
+  const c = cols(rows[h] ?? [], { date: /^received/i, msg: /^message/i, src: /^source/i, status: /^dialer status/i });
+  const at = (r: string[], i: number, fallback: number) => r[i >= 0 ? i : fallback] ?? "";
+  const out: { date: string; good: boolean }[] = [];
+  for (const r of rows.slice(h + 1)) {
+    const date = adDate(at(r, c.date, 0));
+    if (!date || !/^\s*meta ad/i.test(at(r, c.src, 7)) || /^\s*test\b/i.test(at(r, c.status, 10))) continue;
+    out.push({ date, good: /quality:\s*achhi/i.test(at(r, c.msg, 6)) });
+  }
+  return out;
+}
+
+export function goodTone(good: number, spend: number): GoodLeads["tone"] {
+  const x = good ? spend / good : spend; // no good lead yet: the money already spent
+  if (!spend || (!good && x <= MONEY_RULES.goodDear)) return null;
+  return x < MONEY_RULES.goodCheap ? "green" : x <= MONEY_RULES.goodDear ? "yellow" : "red";
+}
+
+export function adsMoney(ledgerRows: string[][] | null, changeRows: string[][] | null, today: string, qualityRows: string[][] | null = null): AdsMoney {
   const { rows, skipped } = parseLedger(ledgerRows ?? []);
+  const quality = parseQuality(qualityRows ?? []);
+  // null when the tab misses the leads of any day in the range (5-16 Dec 2026): never a fake 0.
+  const goodIn = (from: string, to: string): GoodLeads | null => {
+    if (!quality.length || from > to) return null;
+    let leads = 0, good = 0, spend = 0;
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      const day = quality.filter((x) => x.date === d), meta = rows.filter((x) => x.date === d && x.platform === "Meta");
+      if (day.length < meta.reduce((a, x) => a + x.leads, 0) * MONEY_RULES.goodCover) return null;
+      leads += day.length;
+      good += day.filter((x) => x.good).length;
+      spend += meta.reduce((a, x) => a + x.spend, 0);
+    }
+    spend = r2(spend);
+    return { leads, good, pct: leads ? Math.round((good / leads) * 100) : null, spend, cost: cpl(spend, good), tone: goodTone(good, spend) };
+  };
   const yest = addDays(today, -1);
   const full = rows.filter((x) => x.date < today);
   const dates = rows.map((x) => x.date).sort();
@@ -161,11 +205,14 @@ export function adsMoney(ledgerRows: string[][] | null, changeRows: string[][] |
 
   const changes = parseChanges(changeRows ?? [], today).map((c) => {
     const w = MONEY_RULES.windowDays;
-    const after0 = addDays(c.date, 1);
+    const after0 = addDays(c.date, 1), after1 = [addDays(c.date, w), yest].sort()[0];
+    const meta = c.on.includes("Meta");
     return {
       ...c,
       before: span(full, c.on, addDays(c.date, -w), addDays(c.date, -1)),
-      after: after0 > yest ? null : span(full, c.on, after0, [addDays(c.date, w), yest].sort()[0]),
+      after: after0 > yest ? null : span(full, c.on, after0, after1),
+      beforeGood: meta ? goodIn(addDays(c.date, -w), addDays(c.date, -1)) : null,
+      afterGood: meta && after0 <= yest ? goodIn(after0, after1) : null,
     };
   });
 
@@ -182,14 +229,16 @@ export function adsMoney(ledgerRows: string[][] | null, changeRows: string[][] |
     month: sum(rows.filter((x) => x.date.slice(0, 7) === today.slice(0, 7) && x.date <= today)),
     all: sum(rows.filter((x) => x.date <= today)),
     days, ads, changes,
+    good: { ok: quality.length > 0, today: goodIn(today, today), last7: goodIn(addDays(today, -7), yest) },
   };
 }
 
-export function parseChanges(rows: string[][], today: string): Omit<MoneyChange, "before" | "after">[] {
+type ChangeRow = Omit<MoneyChange, "before" | "after" | "beforeGood" | "afterGood">;
+export function parseChanges(rows: string[][], today: string): ChangeRow[] {
   const h = headerAt(rows, /kya badla/i);
   if (h < 0) return [];
   const c = cols(rows[h], { date: /^date/i, time: /^time/i, platform: /^platform/i, what: /kya badla/i, why: /^kyun/i, who: /^kisne/i, budget: /budget/i, check: /result check/i });
-  const out: Omit<MoneyChange, "before" | "after">[] = [];
+  const out: ChangeRow[] = [];
   for (const r of rows.slice(h + 1)) {
     const date = adDate(r[c.date] ?? "");
     const what = (r[c.what] ?? "").trim();

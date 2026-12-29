@@ -1,7 +1,7 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
 import { AD_SOURCES, AdBucket, AdLeadFact, SpendFact, adDate, adRanges, adsFilter, adsReport, clockTime, junkWhy, screenLeads, adSource, arrivalFromRemarks, costPer, leadMobile, orderDate, orderKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
 import { readTabsCached } from "../src/lib/director";
-import { adsMoney, changePlatforms, ledgerPlatform } from "../src/lib/adsMoney";
+import { adsMoney, changePlatforms, goodTone, ledgerPlatform, parseQuality } from "../src/lib/adsMoney";
 import { adArrival, dashFv, fixDay, notClosedList, parseCalling, parseFieldVisits, reasonGroups, reasonText, reviewRanges, sourceOf, speedOf, tcFilter, tcReview, tlFilter, tlReview } from "../src/lib/review";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
 
@@ -435,6 +435,24 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
     eq("money: after window (15–17 Dec)", c("2026-12-14").after, { days: 3, spend: 600, perDay: 200, leads: 3, cpl: 200 });
     eq("money: change yesterday -> no after yet (today not a full day)", c("2026-12-17").after, null);
     eq("money: RBH change -> no before/after", [c("2026-12-16").before, c("2026-12-16").after], [null, null]);
+    // "Kaam ki leads" (29 Dec 2026)
+    const qh = ["Received", "Name", "Mobile", "Segment", "Bill", "City", "Message", "Source", "Page", "gclid", "Dialer status (auto)"];
+    const qr = (d: string, msg: string, src = "Meta ad (A1)", st = "") => [d + " 10:00", "N", "9", "Home", "", "", msg, src, "", "", st];
+    const good = "Apna ghar: Haan · Quality: Achhi · (fb)", weak = "Quality: Kamzor – pehle service area", low = "Bill kam – min 3 kW";
+    const qTab = [qh,
+      ...["11", "12", "13", "14", "15", "16"].flatMap((d) => [qr(d + "/12/2026", good), qr(d + "/12/2026", d === "12" ? low : weak, "Meta ad")]),
+      ...[1, 2, 3, 4, 5].map((i) => qr("17/12/2026", i < 3 ? good : low)),
+      qr("17/12/2026", good, "Google ad"), qr("17/12/2026", good, "Meta ad", "TEST – Claude (ignore)"), // neither counts
+      qr("18/12/2026", good, "Meta ad")];
+    eq("good leads: only Meta rows, no test rows", [parseQuality(qTab).length, parseQuality(qTab).filter((x) => x.good).length], [18, 9]);
+    const g = adsMoney(ledger, changes, T0, qTab);
+    eq("good leads: today", g.good?.today, { leads: 1, good: 1, pct: 100, spend: 40, cost: 40, tone: "green" });
+    eq("good leads: last 7 full days, Meta spend only", g.good?.last7, { leads: 17, good: 8, pct: 47, spend: 2110, cost: 263.75, tone: "red" });
+    eq("good leads: before / after a Meta change", [g.changes[1].beforeGood, g.changes[1].afterGood], [{ leads: 6, good: 3, pct: 50, spend: 300, cost: 100, tone: "yellow" }, null]);
+    eq("good leads: Google-only change has none", [g.changes[3].on, g.changes[3].beforeGood], [["Google"], null]);
+    eq("good leads: a day missing in the tab = null, not 0", adsMoney(ledger, [], T0, qTab.filter((r) => !r[0].startsWith("14/12"))).good?.last7, null);
+    eq("good leads: colours", [goodTone(1, 99), goodTone(1, 100), goodTone(1, 200), goodTone(1, 201), goodTone(0, 150), goodTone(0, 250)], ["green", "yellow", "yellow", "red", null, "red"]);
+    eq("good leads: sheet not read", m.good, { ok: false, today: null, last7: null });
     const empty = adsMoney([], [], T0);
     eq("money: no tab -> not ok", [empty.ok, empty.ledgerTab, empty.changesTab, empty.days.every((d) => d.Meta === null && d.Google === null)], [false, false, false, true]);
     eq("money: platform words", [ledgerPlatform("Facebook"), ledgerPlatform("Google Ads"), ledgerPlatform("x"), changePlatforms("Zapier")], ["Meta", "Google", null, []]);

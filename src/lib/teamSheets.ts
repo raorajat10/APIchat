@@ -10,6 +10,10 @@ export const TELECALLER_SHEETS: TeamSheet[] = [
   { name: "Priyanshi", id: "1TGyMHqCqy7gLVJ827Fc20N71Q-Q1NABgu49fxTO0rRE" },
 ];
 
+// Its tab "Website Leads" gets every Meta form lead with the lead-form check in
+// "Message" ("Quality: Achhi / Kamzor", "Bill kam"): the source of "Kaam ki leads" on /director.
+export const QUALITY_SHEET = TELECALLER_SHEETS[2].id; // Priyanshi
+
 // "Sarvatra – Website Leads": Google ad / website leads (tab "Website Leads")
 // and the daily ad spend (tab "Ad Spend"). Editable on /director (adsSheet).
 export const WEBSITE_LEADS_SHEET = "1ZzkNNjaJFCyTfIz51QLH2rOuEs0lZWecyX1IZ503VGs";

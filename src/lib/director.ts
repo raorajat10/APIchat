@@ -6,7 +6,7 @@ import { istMidnight, metaSpend } from "./billing";
 import { getSetting, setSetting } from "./settings";
 import { sheetDate } from "./sheetLeads";
 import { readTabs, sheetModifiedTime, sheetReaderConfigured } from "./sheets";
-import { TELECALLER_SHEETS, WEBSITE_LEADS_SHEET, sheetErrorHint } from "./teamSheets";
+import { QUALITY_SHEET, TELECALLER_SHEETS, WEBSITE_LEADS_SHEET, sheetErrorHint } from "./teamSheets";
 import { isDryRun } from "./whatsapp";
 
 // Director dashboard (owner's request 12 Dec 2026): one live page for Deepak
@@ -473,6 +473,7 @@ async function build(): Promise<DirectorReport> {
   };
   if (!canRead) setup.push("Google service account set nahi hai (Vercel: GOOGLE_SERVICE_ACCOUNT_EMAIL, GOOGLE_PRIVATE_KEY)");
 
+  let qualityTab: string[][] | null = null; // "Kaam ki leads" of "Ads ka Paisa"
   const callingTabs: string[][][] = [], adLeadTabs: string[][][] = [], tabNames: string[] = [];
   const presales = await Promise.all(
     cfg.telecallers.map(async (tc): Promise<TelecallerReport> => {
@@ -481,6 +482,7 @@ async function build(): Promise<DirectorReport> {
         if (canRead) setup.push(shareHint(`${tc.name} ki calling sheet`, res.error));
         return { ...telecallerReport(tc.name, tc.target, [], today), ok: false, error: res.error };
       }
+      if (tc.id === QUALITY_SHEET) qualityTab = res.tabs["Website Leads"];
       callingTabs.push(res.tabs["Meri Calling"]);
       adLeadTabs.push(res.tabs["Website Leads"]);
       tabNames.push(tc.name); // same order as callingTabs / adLeadTabs
@@ -513,7 +515,7 @@ async function build(): Promise<DirectorReport> {
     const res = await read("Website Leads (ads) sheet", cfg.adsSheet, ["Website Leads", "Ad Spend", "Ads Ledger", "Ads Changes Log"]);
     if (res.ok) {
       const spend = res.tabs["Ad Spend"];
-      adsMoneyR = adsMoney(res.tabs["Ads Ledger"] ?? [], res.tabs["Ads Changes Log"] ?? [], today);
+      adsMoneyR = adsMoney(res.tabs["Ads Ledger"] ?? [], res.tabs["Ads Changes Log"] ?? [], today, qualityTab);
       ads = adsReport({ leadTabs: [res.tabs["Website Leads"], ...adLeadTabs], leadOwners: ["", ...tabNames], calling: [...callingTabs, tusharLeads], callingNames: [...tabNames, SALES_TL],
         callingLeadTabs: tusharLeads.length ? [{ rows: tusharLeads, owner: SALES_TL }] : [], fieldVisits, spend: spend.length ? spend : null }, today);
     } else setup.push(shareHint("Website Leads (ads) sheet", res.error));
