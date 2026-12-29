@@ -1,6 +1,6 @@
 // Director dashboard parsers against rows shaped like the real sheets (12 Dec 2026).
 import { AD_SOURCES, AdBucket, AdLeadFact, SpendFact, adDate, adRanges, adsFilter, adsReport, clockTime, junkWhy, screenLeads, adSource, arrivalFromRemarks, costPer, leadMobile, orderDate, orderKw, trend, weekStart, weeklyAds } from "../src/lib/ads";
-import { readTabsCached } from "../src/lib/director";
+import { dashList, DEFAULT_DIRECTOR, readTabsCached } from "../src/lib/director";
 import { adsMoney, changePlatforms, goodTone, ledgerPlatform, parseQuality } from "../src/lib/adsMoney";
 import { adArrival, dashFv, fixDay, notClosedList, parseCalling, parseFieldVisits, reasonGroups, reasonText, reviewRanges, sourceOf, speedOf, tcFilter, tcReview, tlFilter, tlReview } from "../src/lib/review";
 import { buildAlerts, complaintReport, DirectorReport, moneyReport, salesReport, telecallerReport } from "../src/lib/director";
@@ -384,6 +384,19 @@ eq("alert: uncalled ad lead 1+ day", buildAlerts(rep2, 15).some((x) => x.text.st
   await readTabsCached("sheetX", ["A"], st, noMod);
   eq("cache: Drive unknown = always read", reads, 5);
   eq("cache: other tabs list = other entry", (await readTabsCached("sheetX", ["A", "B"], st, { ...deps, modified: async () => mod })).ok && reads, 6);
+  // Lists pass the report's time ("at"): rows already in memory are used, Google is not called.
+  {
+    process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL = "test@example.test";
+    process.env.GOOGLE_PRIVATE_KEY = "not a key"; // a real read fails at once
+    const mem = (globalThis as typeof globalThis & { __lastRead?: Map<string, { at: string; tabs: Record<string, string[][]> }> }).__lastRead!;
+    const now = new Date().toISOString(), t = new Date(Date.now() + 19800000).toISOString().slice(0, 10).split("-").reverse().join("/");
+    const rows = [head, row({ "Call Date": t, Mobile: "9000000001", "Call Outcome": "Connected" }), row({ "Call Date": t, Mobile: "9000000002", "Call Outcome": "Busy" })];
+    const c = DEFAULT_DIRECTOR.telecallers[0];
+    mem.set(`sheetcache:${c.id}:Meri Calling|Website Leads`, { at: now, tabs: { "Meri Calling": rows, "Website Leads": [] } });
+    const withAt = await dashList("calls", "today", c.name, now), without = await dashList("calls", "today", c.name);
+    eq("list with at: report's rows, no Google call", [withAt?.calls?.length, withAt?.error], [2, undefined]);
+    eq("list without at, sheet unreadable: error text, no rows", [without?.calls?.length, !!without?.error], [0, true]);
+  }
   // ---------- "Ads ka Paisa" (Ads Ledger + Ads Changes Log, 18 Dec 2026) ----------
   {
     const T0 = "2026-12-18";

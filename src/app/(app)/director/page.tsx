@@ -87,8 +87,10 @@ export default function Director() {
 // The list behind a Dashboard number: read from the sheet on click with the filter that counts
 // (dashList in lib/director.ts). If the sheet changed since the report, say so and update it.
 type DashPick = { title: string; key: string; when?: "month"; tc?: string; n: number };
-function DashList({ pick, today, onClose, onStale }: { pick: DashPick; today: string; onClose: () => void; onStale: () => void }) {
-  const { data, error } = useLoad<{ calls?: CallRow[]; fv?: FvRow[]; error?: string }>(`/api/director?part=list&key=${encodeURIComponent(pick.key)}&when=${pick.when ?? "today"}&tc=${encodeURIComponent(pick.tc ?? "")}`);
+function DashList({ pick, today, at, onClose, onStale }: { pick: DashPick; today: string; at: string; onClose: () => void; onStale: () => void }) {
+  // The rows the number was counted from (no new Google read). Frozen: a page refresh must not reload an open list.
+  const [reportAt] = useState(at);
+  const { data, error } = useLoad<{ calls?: CallRow[]; fv?: FvRow[]; error?: string }>(`/api/director?part=list&key=${encodeURIComponent(pick.key)}&when=${pick.when ?? "today"}&tc=${encodeURIComponent(pick.tc ?? "")}&at=${encodeURIComponent(reportAt)}`);
   const n = data ? (data.fv ?? data.calls ?? []).length : null;
   const stale = n !== null && n !== pick.n && !data?.error;
   useEffect(() => {
@@ -96,8 +98,9 @@ function DashList({ pick, today, onClose, onStale }: { pick: DashPick; today: st
     // once per opened list
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stale]);
+  const failed = !n && data?.error; // nothing could be read: say why, not "(0)"
   const note = data?.error ? data.error : stale ? `Sheet abhi badli hai: ${pick.n} se ${n} ho gaya. Dashboard bhi update ho raha hai.` : pick.key === "meetings" ? "Jis din customer ne haan ki, usi din gini. Purani meeting par dobara call isme nahi." : undefined;
-  return <ListOverlay today={today} onClose={onClose} o={{ title: pick.title, note, fv: data?.fv, calls: data?.calls, loading: data ? undefined : error || "Sheet se list aa rahi hai..." }} />;
+  return <ListOverlay today={today} onClose={onClose} o={{ title: pick.title, note: failed ? undefined : note, fv: data?.fv, calls: data?.calls, loading: failed ? failed : data ? undefined : error || "Sheet se list aa rahi hai..." }} />;
 }
 
 function Report({ r, admin, onStale }: { r: DirectorReport; admin: boolean; onStale: () => void }) {
@@ -115,7 +118,7 @@ function Report({ r, admin, onStale }: { r: DirectorReport; admin: boolean; onSt
   const kwText = kwLabel(kw, s?.people.reduce((a, p) => a + (p.noKw || 0), 0) ?? 0);
   return (
     <div className="mx-auto max-w-7xl space-y-5">
-      {pick ? <DashList key={JSON.stringify(pick)} pick={pick} today={r.today} onClose={close} onStale={onStale} /> : null}
+      {pick ? <DashList key={JSON.stringify(pick)} pick={pick} today={r.today} at={r.at} onClose={close} onStale={onStale} /> : null}
       <DataCheck r={r} />
       {r.alerts.length ? (
         <Card className="p-4">

@@ -15,7 +15,7 @@ export const GET = route(async ({ user, url }) => {
   const sp = url.searchParams;
   if (sp.get("part") === "review") return reviewPart(sp);
   if (sp.get("part") === "list") {
-    const list = await dashList(sp.get("key") ?? "", sp.get("when") === "month" ? "month" : "today", sp.get("tc") ?? "");
+    const list = await dashList(sp.get("key") ?? "", sp.get("when") === "month" ? "month" : "today", sp.get("tc") ?? "", sp.get("at") ?? "");
     if (!list) throw new ApiError(400, "Ye list nahi mili.");
     return list;
   }
